@@ -4,7 +4,7 @@
   adduser   USER [--admin]                create a user (asks for password)
   demo      [--data DIR]                  create a demo exam from synthetic data
   train-digits --mnist mnist.npz [--out models/digits.npz]   optional second-opinion digit model
-  evaluate  [--students N] [--style print|hand|digits]              measure recognition / grading on synthetic sheets
+  evaluate  [--students N] [--style print|hand|digits|real]              measure recognition / grading on synthetic sheets
 
 Local LLM (optional, for rule proposals only):
   SNAPSCORE_LLM_MODEL_PATH=/path/model.gguf   in-process llama.cpp
@@ -37,10 +37,12 @@ def main(argv=None):
     ev = sub.add_parser("evaluate")
     ev.add_argument("--students", type=int, default=20)
     ev.add_argument("--seed", type=int, default=7)
-    ev.add_argument("--style", choices=["print", "hand", "digits"], default="print",
+    ev.add_argument("--style", choices=["print", "hand", "digits", "real"], default="print",
                     help="hand: simulated handwriting-like distortion; digits: real handwritten digits "
-                         "(MNIST test split, needs --digits-file)")
-    ev.add_argument("--digits-file", help="mnist.npz (x_test / y_test arrays), used only with --style digits")
+                         "(MNIST test split, needs --digits-file); real: also real handwritten letters "
+                         "(EMNIST ByClass test split, needs --letters-file)")
+    ev.add_argument("--digits-file", help="mnist.npz (x_test / y_test arrays), for --style digits / real")
+    ev.add_argument("--letters-file", help="npz with images (N,28,28) and chars (N,), for --style real")
     td = sub.add_parser("train-digits")
     td.add_argument("--mnist", required=True, help="mnist.npz (x_train/y_train/x_test/y_test)")
     td.add_argument("--out", default="models/digits.npz")
@@ -71,11 +73,13 @@ def main(argv=None):
         print(json.dumps(digits.train(args.mnist, args.out, synth.FONTS + [synth.JP_FONT]), indent=1))
     elif args.cmd == "evaluate":
         from .evaluate import run
-        if args.style == "digits":
-            if not args.digits_file:
-                p.error("--style digits needs --digits-file")
+        if args.style in ("digits", "real"):
+            if not args.digits_file or (args.style == "real" and not args.letters_file):
+                p.error("--style digits needs --digits-file; --style real also --letters-file")
             from . import synth
             synth.load_handwritten_digits(args.digits_file)
+            if args.style == "real":
+                synth.load_handwritten_letters(args.letters_file)
         run(args.students, args.seed, args.style)
 
 

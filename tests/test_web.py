@@ -101,3 +101,32 @@ def test_human_grading_time_is_measured_from_real_operations(env):
     assert m["human_operations"] == before["human_operations"] + 2
     assert 1.2 <= m["human_active_seconds"] - before["human_active_seconds"] < 10
     assert m["human_seconds_per_operation"] is not None
+
+
+def test_time_study_measures_manual_vs_assisted_grading_time(env):
+    """Grading-time reduction is computed from two measurements, never estimated: server-timed
+    grading of a sample without the system, and the timed operations of graders using it."""
+    app, E, c = env
+    login(c)
+    t = token(c, f"/e/{E.id}")
+    before = {a["id"]: E.current_grade(a["id"]) for a in E.db.execute("SELECT id FROM answers")}
+    page = c.get(f"/e/{E.id}/timing?go=1").text
+    assert "認識結果や自動採点の結果は表示しません" in page and "/file/crops/" in page
+    aid = int(re.search(r'name="answer_id" value="(\d+)"', page).group(1))
+    assert "認識結果:" not in page                           # traditional grading: image only
+    time.sleep(1.1)
+    c.post(f"/e/{E.id}/timing", data={"answer_id": aid, "score": "0", "csrf": t})
+    s = E.time_study()
+    assert s["sample_measured"] == 1 and s["manual_seconds_per_answer"] >= 1.1
+    assert "time_reduction" not in s                          # assisted grading not finished yet
+    assert {a: E.current_grade(a) for a in before} == before  # study scores never touch grades
+    # finish the real grading with the system (as the finalize test does), then the reduction appears
+    for q in E.queue("recognition"):
+        c.post(f"/e/{E.id}/a/{q['answer_id']}", data={"action": "correct", "text": "(4,3)" if q["item_id"] == "7"
+                                                      else "2/4", "csrf": t})
+    for q in E.queue("manual"):
+        c.post(f"/e/{E.id}/a/{q['answer_id']}", data={"action": "grade", "score": "8", "csrf": t})
+    s = E.time_study()
+    assert s["grading_complete"] and "time_reduction" in s
+    assert s["time_reduction"] == round(1 - s["assisted_seconds_measured"] / s["manual_seconds_all_answers"], 4)
+    assert "採点時間の削減率" in c.get(f"/e/{E.id}/timing").text

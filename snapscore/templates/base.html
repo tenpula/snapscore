@@ -29,7 +29,7 @@ img.ans{max-width:100%;border:1px solid var(--line);background:#fff}
 <header><b><a href="/">SnapScore</a></b><span class="muted">ローカル採点システム (外部通信なし)</span>
 {% if g.user %}<nav>{% if E %}<a href="{{ url_for('dashboard', eid=E.id) }}">{{ E.title }}</a>
 <a href="{{ url_for('items', eid=E.id) }}">設問・ルール</a><a href="{{ url_for('sheets_view', eid=E.id) }}">解答用紙</a>
-<a href="{{ url_for('results', eid=E.id) }}">採点結果</a><a href="{{ url_for('audit', eid=E.id) }}">履歴・計測</a>{% endif %}
+<a href="{{ url_for('results', eid=E.id) }}">採点結果</a><a href="{{ url_for('audit', eid=E.id) }}">履歴・計測</a><a href="{{ url_for('timing', eid=E.id) }}">時間計測</a>{% endif %}
 {% if g.user.role == 'admin' %}<a href="{{ url_for('users') }}">ユーザー</a>{% endif %}</nav>
 <form class="inline" method="post" action="{{ url_for('logout') }}" style="margin-left:auto"><input type="hidden" name="csrf" value="{{ session.csrf }}">
 <span class="muted">{{ g.user.username }}</span> <button class="secondary">ログアウト</button></form>{% endif %}

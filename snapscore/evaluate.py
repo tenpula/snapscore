@@ -95,8 +95,9 @@ def run(n_students=20, seed=7, style="print"):
         # human decisions still needed: each routed answer once, except that answers of one item whose
         # recognized text is identical are decided together by one bulk operation (B06)
         groups = set()
-        decisions = 0
+        decisions = total = 0
         for a in E.db.execute("SELECT * FROM answers").fetchall():
+            total += 1  # all answers, the proof item included: a teacher grades every one by hand
             g = E.current_grade(a["id"])
             if g and g["source"] == "auto" and g["status"] in DETERMINED:
                 continue
@@ -106,11 +107,12 @@ def run(n_students=20, seed=7, style="print"):
                     continue
                 groups.add(key)
             decisions += 1
-        gr["human_decisions"] = decisions
+        gr["human_decisions"], gr["all_answers"] = decisions, total
         sheets = n_students
         cond = {"print": "印字フォント4種+回転/ノイズ",
                 "hand": "手書き風に変形 (文字ごとの大きさ/傾き/位置, 斜体, 弾性変形, 線幅) +回転/ノイズ",
-                "digits": "数字は実際の手書き (MNIST テスト集合), 記号・文字は印字+揺らぎ, +回転/ノイズ"}[style]
+                "digits": "数字は実際の手書き (MNIST テスト集合), 記号・文字は印字+揺らぎ, +回転/ノイズ",
+                "real": "数字と英字は実際の手書き (MNIST / EMNIST テスト集合), 記号は印字+揺らぎ, +回転/ノイズ"}[style]
         print(f"条件: 人工データ {n_students} 名 x 10 設問 ({cond}), seed={seed}, OCR=Tesseract")
         print("--- 認識 (問6 の記述を除く) ---")
         print(f"通常の解答: {rec['n']} 件, 自動確定 {rec['accepted']} 件 ({rec['accepted'] / max(1, rec['n']):.1%}), "
@@ -122,8 +124,8 @@ def run(n_students=20, seed=7, style="print"):
         print(f"全解答 {gr['n']} 件, 自動確定 {gr['auto']} 件 (自動採点率 {gr['auto'] / max(1, gr['n']):.1%}), "
               f"自動採点の誤り {gr['auto_wrong']} 件 ({gr['auto_wrong'] / max(1, gr['auto']):.2%}), "
               f"人手へ回付 {gr['routed_to_human']} 件")
-        print(f"人間の判断が必要な回数: {decisions} 回 (全件手採点なら {gr['n']} 回, "
-              f"削減 {1 - decisions / max(1, gr['n']):.1%}; 同一解答の一括採点を含む)")
+        print(f"人間の判断が必要な回数: {decisions} 回 (証明問題を含む全 {total} 解答を手採点する場合と比べて "
+              f"削減 {1 - decisions / max(1, total):.1%}; 同一解答の一括採点は 1 回と数える)")
         print(f"処理時間: {elapsed:.1f} 秒 (解答用紙 1 部あたり {elapsed / sheets:.2f} 秒, 2 ページ/部)")
         if wrong_examples:
             print("誤りの例:", wrong_examples[:10])

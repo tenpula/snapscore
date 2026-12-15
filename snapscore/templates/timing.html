@@ -1,0 +1,19 @@
+{% extends "base.html" %}{% from "macros.html" import csrf %}{% block body %}
+<h1>採点時間の計測 (手採点との比較)</h1>
+<p class="muted">抽出した {{ study.sample_size }} 件の解答を、従来どおり画像・問題・模範解答だけを見て採点し、1 件ごとの所要時間をサーバが記録します。
+認識結果や自動採点の結果は表示しません。ここで付けた得点は計測専用で、成績には一切反映されません。
+システムを使った採点の時間は、実際の操作時刻から別に計測されます (履歴・計測)。</p>
+<table><tr><th>計測済み</th><td>{{ study.sample_measured }} / {{ study.sample_size }}</td></tr>
+<tr><th>手採点 1 件あたり</th><td>{{ study.manual_seconds_per_answer if study.manual_seconds_per_answer is not none else '—' }} 秒</td></tr>
+<tr><th>全 {{ study.answers }} 件を手採点した場合</th><td>{{ study.manual_seconds_all_answers if study.manual_seconds_all_answers is defined else '—' }} 秒</td></tr>
+<tr><th>システム使用時の人の作業時間 (実測)</th><td>{{ study.assisted_seconds_measured }} 秒{% if not study.grading_complete %} (採点が未完了のため途中経過){% endif %}</td></tr>
+<tr><th>採点時間の削減率</th><td>{{ '%.1f%%'|format(study.time_reduction * 100) if study.time_reduction is defined else '— (計測と採点の完了後に表示)' }}</td></tr></table>
+{% if nxt %}{% set a = nxt.answer %}
+<div class="row"><div class="card"><h2 style="margin-top:0">学生の解答</h2><img class="ans" src="{{ url_for('file', eid=E.id, rel=a.crop_path) }}"></div>
+<div class="card"><h2 style="margin-top:0">{{ nxt.item.label }}</h2><p>{{ nxt.item.question_text }}</p><p>模範解答: <code>{{ nxt.item.answer_text }}</code> ({{ nxt.item.points }} 点)</p>
+<form method="post">{{ csrf() }}<input type="hidden" name="answer_id" value="{{ a.id }}">
+<p>得点 (0〜{{ nxt.item.points }}) <input type="number" step="any" min="0" max="{{ nxt.item.points }}" name="score" required autofocus></p>
+<button>記録して次へ</button></form></div></div>
+{% elif study.sample_measured < study.sample_size %}<p><a class="button" href="{{ url_for('timing', eid=E.id, go=1) }}">計測を開始 / 再開</a></p>
+{% else %}<p>計測は完了しました。</p>{% endif %}
+{% endblock %}

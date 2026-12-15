@@ -11,6 +11,7 @@ from flask import (Flask, Response, abort, flash, g, redirect, render_template, 
                    session, url_for)
 
 from .engine import RECOG_LABELS, STATUS_LABELS
+from . import digits
 from .service import GRADE_GROUPS, App, Conflict, Denied
 from .store import atomic_write
 
@@ -140,7 +141,8 @@ def create_app(app: App) -> Flask:
     @exam_view
     def dashboard(E):
         return render_template("dashboard.html", E=E, res=E.results(), att=E.attention(),
-                               blockers=E.finalize_blockers(), metrics=E.metrics(), jobs=E.jobs())
+                               blockers=E.finalize_blockers(), metrics=E.metrics(), jobs=E.jobs(),
+                               digit_check=digits.model() is not None)
 
     @web.route("/e/<eid>/register", methods=["GET", "POST"])
     @exam_view
@@ -353,10 +355,22 @@ def create_app(app: App) -> Flask:
         return Response(app.backup_exam(E.id, g.user), mimetype="application/zip",
                         headers={"Content-Disposition": "attachment; filename=exam_backup.zip"})
 
+    @web.route("/e/<eid>/timing", methods=["GET", "POST"])
+    @exam_view
+    def timing(E):
+        if request.method == "POST":
+            try:
+                E.time_study_record(int(request.form["answer_id"]), request.form["score"])
+            except (ValueError, Conflict) as e:
+                flash(str(e), "error")
+            return redirect(url_for("timing", eid=E.id, go=1))
+        nxt = E.time_study_next() if request.args.get("go") else None
+        return render_template("timing.html", E=E, nxt=nxt, study=E.time_study())
+
     @web.route("/e/<eid>/audit")
     @exam_view
     def audit(E):
-        return render_template("audit.html", E=E, rows=E.audit(), metrics=E.metrics())
+        return render_template("audit.html", E=E, rows=E.audit(), metrics=E.metrics(), study=E.time_study())
 
     @web.route("/e/<eid>/file/<path:rel>")
     @exam_view

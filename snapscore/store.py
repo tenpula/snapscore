@@ -70,6 +70,9 @@ CREATE TABLE IF NOT EXISTS finalizations (
   active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY, ts REAL NOT NULL, username TEXT, action TEXT NOT NULL, detail TEXT);
+CREATE TABLE IF NOT EXISTS time_study (
+  id INTEGER PRIMARY KEY, answer_id INTEGER NOT NULL REFERENCES answers(id), username TEXT NOT NULL,
+  started_at REAL NOT NULL, ended_at REAL, score REAL, UNIQUE (answer_id, username));
 """
 
 

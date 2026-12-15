@@ -1,3 +1,3 @@
 {% extends "base.html" %}{% block body %}
-<h1>計測値</h1><p class="muted">この試験の実データから集計した値です (推定値ではありません)。</p><pre>{{ metrics|pretty }}</pre>
+<h1>計測値</h1><p class="muted">この試験の実データから集計した値です (推定値ではありません)。</p><pre>{{ metrics|pretty }}</pre><h2>採点時間 (手採点との比較)</h2><pre>{{ study|pretty }}</pre>
 <h2>操作履歴</h2><table><tr><th>時刻</th><th>ユーザー</th><th>操作</th><th>詳細</th></tr>{% for r in rows %}<tr><td>{{ r.ts|dt }}</td><td>{{ r.username }}</td><td>{{ r.action }}</td><td>{{ r.detail }}</td></tr>{% endfor %}</table>{% endblock %}

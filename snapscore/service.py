@@ -1036,5 +1036,60 @@ class Exam:
                 "human_operations": ops, "human_active_seconds": round(active, 1),
                 "human_seconds_per_operation": round(active / (ops - 1), 1) if ops > 1 else None}
 
+    # time study: measured grading time without the system, on a sample ------------------
+    TIME_STUDY_SIZE = 20
+    TIME_STUDY_BREAK = 600  # a single answer taking longer than this is an interruption, not grading
+
+    def _time_study_sample(self):
+        """A fixed, reproducible sample of answers (independent of their content and results)."""
+        ids = [r[0] for r in self.db.execute("SELECT id FROM answers")]
+        return sorted(ids, key=lambda i: hashlib.sha256(f"{self.id}:{i}".encode()).hexdigest())[:self.TIME_STUDY_SIZE]
+
+    def time_study_next(self):
+        """Start timing the next sample answer for this user: the person grades it the traditional way,
+        from the image, question and model answer only (no recognition or automatic result shown).
+        These scores are kept apart and never affect any grade."""
+        done = {r[0] for r in self.db.execute(
+            "SELECT answer_id FROM time_study WHERE username=? AND ended_at IS NOT NULL", (self.user["username"],))}
+        for aid in self._time_study_sample():
+            if aid not in done:
+                with tx(self.db) as c:
+                    c.execute("INSERT INTO time_study (answer_id, username, started_at) VALUES (?,?,?) "
+                              "ON CONFLICT(answer_id, username) DO UPDATE SET started_at=excluded.started_at",
+                              (aid, self.user["username"], now()))
+                a = self.answer(aid)
+                return {"answer": a, "item": self.item(a["item_id"])}
+        return None
+
+    def time_study_record(self, answer_id: int, score):
+        a = self.answer(answer_id)
+        pts = self.item(a["item_id"])["points"]
+        score = float(score)
+        if not 0 <= score <= pts:
+            raise ValueError(f"得点は 0〜{pts} の範囲で入力してください")
+        with tx(self.db) as c:
+            n = c.execute("UPDATE time_study SET ended_at=?, score=? WHERE answer_id=? AND username=? "
+                          "AND ended_at IS NULL", (now(), score, answer_id, self.user["username"])).rowcount
+        if not n:
+            raise Conflict("この解答の計測は開始されていません")
+
+    def time_study(self):
+        """Grading-time reduction from two measurements in this exam: seconds per answer when grading
+        without the system (time study sample) and the measured active time of graders using it."""
+        secs = [r[0] for r in self.db.execute(
+            "SELECT ended_at - started_at FROM time_study WHERE ended_at IS NOT NULL")
+            if r[0] <= self.TIME_STUDY_BREAK]
+        n_all = self.db.execute("SELECT COUNT(*) FROM answers").fetchone()[0]
+        m = self.metrics()
+        out = {"sample_measured": len(secs), "sample_size": min(self.TIME_STUDY_SIZE, n_all), "answers": n_all,
+               "manual_seconds_per_answer": round(sum(secs) / len(secs), 1) if secs else None,
+               "assisted_seconds_measured": m["human_active_seconds"],
+               "grading_complete": not any("待ち" in b or "要確認" in b for b in self.finalize_blockers())}
+        if secs:
+            out["manual_seconds_all_answers"] = round(out["manual_seconds_per_answer"] * n_all, 1)
+            if out["grading_complete"] and m["human_operations"]:
+                out["time_reduction"] = round(1 - m["human_active_seconds"] / out["manual_seconds_all_answers"], 4)
+        return out
+
     def audit(self, limit=200):
         return [dict(r) for r in self.db.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))]

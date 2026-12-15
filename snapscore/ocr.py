@@ -47,7 +47,6 @@ MATH_CHARS = set("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
 CASE_BY_SIZE = set("cosuvwxzCOSUVWXZ")
 CASE_LOWER_SURE, CASE_UPPER_SURE = 0.75, 1.3  # height / digit height, see _recognize_math
 MAX_CASE_DOUBTS = 3
-DIGIT_LOOKALIKES = set("oOlI|/zZsSbgqB")  # letters/symbols a handwritten digit may be read as
 DIGIT_AGREE_P = 0.8
 MATH_KINDS = {"expression", "numeric", "quantity", "equation", "solution_set", "vector", "matrix"}
 ENGINE = "tesseract-glyph-1"
@@ -323,7 +322,7 @@ def _recognize_math(img: Image.Image):
     second = {}
     dm = digits.model()
     if dm is not None:
-        idx = [k for k, (t, _, _) in enumerate(results) if len(t) == 1 and (t.isdigit() or t in DIGIT_LOOKALIKES)]
+        idx = [k for k, (t, _, _) in enumerate(results) if t]  # every glyph: any of them may be a digit
         if idx:
             ink = 255.0 - a.astype(np.float64)
             masks = []
@@ -356,7 +355,7 @@ def _recognize_math(img: Image.Image):
                 conf = min(conf, CONF_OK - 1)
                 notes.append(f"{i} 文字目: 2 つの認識器の読みが一致しない ({text} / "
                              f"{'数字以外' if label == digits.NOT_DIGIT else label})")
-            elif not text.isdigit() and label != digits.NOT_DIGIT and p >= 0.5:
+            elif not any(ch.isdigit() for ch in text) and label != digits.NOT_DIGIT and p >= 0.5:
                 conf = min(conf, CONF_OK - 1)
                 notes.append(f"{i} 文字目: 文字 {text} とも数字 {label} とも読める")
         if len(text) == 1 and text in CASE_BY_SIZE:

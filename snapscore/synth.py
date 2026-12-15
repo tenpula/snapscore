@@ -113,8 +113,8 @@ def fill_page(page: Image.Image, layout: dict, page_no: int, student_id: str | N
             jp = any(ord(c) > 0x2E80 for c in text)
             size = int(rng.uniform(5.5, 6.5) * s)
             path = JP_FONT if jp else rng.choice(FONTS)
-            if style in ("hand", "digits") and not jp:
-                draw_hand(img, x, y, text, path, size, rng, real_digits=style == "digits")
+            if style in ("hand", "digits", "real") and not jp:
+                draw_hand(img, x, y, text, path, size, rng, real_digits=style in ("digits", "real"))
             else:
                 draw_math(d, x, y, text, ImageFont.truetype(path, size),
                           ImageFont.truetype(path, int(size * 0.62)), rng.randint(10, 50))
@@ -133,15 +133,35 @@ def load_handwritten_digits(path: str) -> None:
     _DIGITS = {str(k): xs[ys == k] for k in range(10)}
 
 
-def _handwritten_digit(ch, fs, font, rng):
-    """One real handwritten sample of digit ch, scaled to the height of the font's digits and
-    placed where the font would put it (same canvas as the font path below)."""
-    sample = _DIGITS[ch][rng.randrange(len(_DIGITS[ch]))]
-    ink = 255 - sample.astype(np.float32)  # MNIST: white on black
+def load_handwritten_letters(path: str) -> None:
+    """Real handwritten letters (EMNIST ByClass test split, case-sensitive labels), as an .npz with
+    `images` (N, 28, 28, upright) and `chars` (N,). Evaluation only."""
+    global _LETTERS
+    with np.load(path) as d:
+        xs, cs = d["images"], d["chars"]
+    _LETTERS = {c: xs[cs == c] for c in set(cs.tolist()) if c.isalpha()}
+
+
+_LETTERS: dict | None = None
+
+
+def _real_sample(ch):
+    if ch.isdigit() and _DIGITS is not None:
+        return _DIGITS[ch]
+    if ch.isalpha() and _LETTERS is not None and ch in _LETTERS:
+        return _LETTERS[ch]
+    return None
+
+
+def _handwritten_char(samples, ch, fs, font, rng):
+    """One real handwritten sample, scaled to the size of the font's own glyph for ch (so a lowercase
+    x keeps its x-height) and placed where the font would put it."""
+    sample = samples[rng.randrange(len(samples))]
+    ink = 255 - sample.astype(np.float32)  # white on black in the datasets
     ys, xs = np.where(sample > 40)
     ink = ink[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-    b = font.getbbox("8")
-    h = b[3] - b[1]
+    b = font.getbbox(ch)
+    h = max(2, b[3] - b[1])
     w = max(2, int(round(ink.shape[1] * h / ink.shape[0])))
     glyph = Image.fromarray(np.clip(ink, 0, 255).astype(np.uint8)).resize((w, h), Image.LANCZOS)
     g = Image.new("L", (fs * 2, fs * 2), 255)
@@ -162,8 +182,9 @@ def draw_hand(img: Image.Image, x, y, text, path, size, rng: random.Random, real
         for ch in (m.group(1).strip("()") if sup else m.group(2)):
             fs = int(size * (0.62 if sup else 1.0) * rng.uniform(0.85, 1.15))
             font = ImageFont.truetype(path, fs)
-            if real_digits and ch.isdigit():
-                g, adv = _handwritten_digit(ch, fs, font, rng)
+            samples = _real_sample(ch) if real_digits else None
+            if samples is not None:
+                g, adv = _handwritten_char(samples, ch, fs, font, rng)
             else:
                 g = Image.new("L", (fs * 2, fs * 2), 255)
                 ImageDraw.Draw(g).text((fs * 0.4, fs * 0.3), ch, font=font, fill=0)
