@@ -1,5 +1,6 @@
 """Web UI behaviour over HTTP (Flask test client)."""
 import re
+import time
 
 import pytest
 
@@ -84,3 +85,19 @@ def test_manual_grade_and_finalize_over_http(env):
     assert "確定済み" in csv and "240001" in csv
     r = c.post(f"/e/{E.id}/a/{aid}", data={"action": "grade", "score": "1", "csrf": t})
     assert E.current_grade(aid)["score"] == 8                      # finalized grades are frozen
+
+
+def test_human_grading_time_is_measured_from_real_operations(env):
+    """Grading time is measured from what graders actually do through the UI (timestamps), not estimated."""
+    app, E, c = env
+    login(c)
+    t = token(c, f"/e/{E.id}")
+    aid = E.queue("manual")[0]["answer_id"]
+    before = E.metrics()
+    c.post(f"/e/{E.id}/a/{aid}", data={"action": "grade", "score": "5", "csrf": t})
+    time.sleep(1.2)  # the grader looks at the next answer
+    c.post(f"/e/{E.id}/a/{aid}", data={"action": "grade", "score": "6", "comment": "見直し", "csrf": t})
+    m = E.metrics()
+    assert m["human_operations"] == before["human_operations"] + 2
+    assert 1.2 <= m["human_active_seconds"] - before["human_active_seconds"] < 10
+    assert m["human_seconds_per_operation"] is not None

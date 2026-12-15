@@ -113,15 +113,43 @@ def fill_page(page: Image.Image, layout: dict, page_no: int, student_id: str | N
             jp = any(ord(c) > 0x2E80 for c in text)
             size = int(rng.uniform(5.5, 6.5) * s)
             path = JP_FONT if jp else rng.choice(FONTS)
-            if style == "hand" and not jp:
-                draw_hand(img, x, y, text, path, size, rng)
+            if style in ("hand", "digits") and not jp:
+                draw_hand(img, x, y, text, path, size, rng, real_digits=style == "digits")
             else:
                 draw_math(d, x, y, text, ImageFont.truetype(path, size),
                           ImageFont.truetype(path, int(size * 0.62)), rng.randint(10, 50))
     return img
 
 
-def draw_hand(img: Image.Image, x, y, text, path, size, rng: random.Random):
+_DIGITS: dict | None = None
+
+
+def load_handwritten_digits(path: str) -> None:
+    """Use real handwritten digits (the public, anonymous MNIST test split, .npz as distributed by
+    Keras) for every digit drawn with style="digits". Never needed at runtime; evaluation only."""
+    global _DIGITS
+    with np.load(path) as d:
+        xs, ys = d["x_test"], d["y_test"]
+    _DIGITS = {str(k): xs[ys == k] for k in range(10)}
+
+
+def _handwritten_digit(ch, fs, font, rng):
+    """One real handwritten sample of digit ch, scaled to the height of the font's digits and
+    placed where the font would put it (same canvas as the font path below)."""
+    sample = _DIGITS[ch][rng.randrange(len(_DIGITS[ch]))]
+    ink = 255 - sample.astype(np.float32)  # MNIST: white on black
+    ys, xs = np.where(sample > 40)
+    ink = ink[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    b = font.getbbox("8")
+    h = b[3] - b[1]
+    w = max(2, int(round(ink.shape[1] * h / ink.shape[0])))
+    glyph = Image.fromarray(np.clip(ink, 0, 255).astype(np.uint8)).resize((w, h), Image.LANCZOS)
+    g = Image.new("L", (fs * 2, fs * 2), 255)
+    g.paste(glyph, (int(fs * 0.4 + b[0]), int(fs * 0.3 + b[1])))
+    return g, w + b[0] + fs * 0.12
+
+
+def draw_hand(img: Image.Image, x, y, text, path, size, rng: random.Random, real_digits=False):
     """Handwriting-like rendering (simulated, not real handwriting): every character gets its own
     size, tilt and baseline; the whole answer is slanted, elastically deformed and drawn with a
     varying pen width."""
@@ -134,14 +162,21 @@ def draw_hand(img: Image.Image, x, y, text, path, size, rng: random.Random):
         for ch in (m.group(1).strip("()") if sup else m.group(2)):
             fs = int(size * (0.62 if sup else 1.0) * rng.uniform(0.85, 1.15))
             font = ImageFont.truetype(path, fs)
-            g = Image.new("L", (fs * 2, fs * 2), 255)
-            ImageDraw.Draw(g).text((fs * 0.4, fs * 0.3), ch, font=font, fill=0)
-            g = g.rotate(rng.uniform(-8, 8), resample=Image.BICUBIC, fillcolor=255)
+            if real_digits and ch.isdigit():
+                g, adv = _handwritten_digit(ch, fs, font, rng)
+            else:
+                g = Image.new("L", (fs * 2, fs * 2), 255)
+                ImageDraw.Draw(g).text((fs * 0.4, fs * 0.3), ch, font=font, fill=0)
+                g = g.rotate(rng.uniform(-8, 8), resample=Image.BICUBIC, fillcolor=255)
+                adv = pd.textlength(ch, font=font)
             dy = rng.uniform(-0.08, 0.08) * size - (0.22 * size if sup else 0)
             patch.paste(ImageChops.darker(patch.crop((int(cx - fs * 0.4), int(top + dy - fs * 0.3),
                                                       int(cx + fs * 1.6), int(top + dy + fs * 1.7))), g),
                         (int(cx - fs * 0.4), int(top + dy - fs * 0.3)))
-            cx += pd.textlength(ch, font=font) * rng.uniform(0.95, 1.25) + 1
+            cx += adv * rng.uniform(0.95, 1.25) + 1
+    if real_digits:  # real handwriting needs no simulated distortion
+        _paste_ink(img, patch, x, y, size, rng)
+        return
     shear = rng.uniform(-0.25, 0.1)
     patch = patch.transform(patch.size, Image.AFFINE, (1, shear, -shear * ph / 2, 0, 1, 0),
                             resample=Image.BICUBIC, fillcolor=255)
@@ -155,10 +190,14 @@ def draw_hand(img: Image.Image, x, y, text, path, size, rng: random.Random):
     patch = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
     if rng.random() < 0.5:  # thicker pen
         patch = patch.filter(ImageFilter.MinFilter(3))
+    _paste_ink(img, patch, x, y, size, rng)
+
+
+def _paste_ink(img, patch, x, y, size, rng):
     ink = rng.randint(10, 60)
     patch = patch.point(lambda v: 255 - (255 - v) * (255 - ink) // 255)
     box = (int(x - size * 0.5), int(y - size * 0.6))
-    region = img.crop((box[0], box[1], box[0] + pw, box[1] + ph))
+    region = img.crop((box[0], box[1], box[0] + patch.width, box[1] + patch.height))
     img.paste(ImageChops.darker(region, patch), box)
 
 

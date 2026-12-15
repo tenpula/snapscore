@@ -108,7 +108,9 @@ def run(n_students=20, seed=7, style="print"):
             decisions += 1
         gr["human_decisions"] = decisions
         sheets = n_students
-        cond = "印字フォント4種+回転/ノイズ" if style == "print" else "手書き風に変形 (文字ごとの大きさ/傾き/位置, 斜体, 弾性変形, 線幅) +回転/ノイズ"
+        cond = {"print": "印字フォント4種+回転/ノイズ",
+                "hand": "手書き風に変形 (文字ごとの大きさ/傾き/位置, 斜体, 弾性変形, 線幅) +回転/ノイズ",
+                "digits": "数字は実際の手書き (MNIST テスト集合), 記号・文字は印字+揺らぎ, +回転/ノイズ"}[style]
         print(f"条件: 人工データ {n_students} 名 x 10 設問 ({cond}), seed={seed}, OCR=Tesseract")
         print("--- 認識 (問6 の記述を除く) ---")
         print(f"通常の解答: {rec['n']} 件, 自動確定 {rec['accepted']} 件 ({rec['accepted'] / max(1, rec['n']):.1%}), "

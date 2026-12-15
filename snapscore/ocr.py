@@ -27,12 +27,16 @@ import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 from scipy import ndimage
 
+from . import digits
 from .engine import R_BLANK, R_OK, R_UNCERTAIN, R_UNREADABLE
 from .mathexpr import MathParseError, parse
 
 BLANK_PIXELS = 30        # fewer dark pixels than this: nothing written
-FAINT_PIXELS = 20  # measured: blank boxes 0, faint strokes 79-105 (uncovered by writing: <= 12)
-FAINT_DELTA = 14  # grey levels below the paper that count as a (faint) mark
+# faint marks, relative to the crop's own paper level (measured on synthetic scans: blank boxes 0
+# pixels, faint strokes 92-127 at delta 10; marks not covered by recognized writing <= 12 at delta 14)
+FAINT_PIXELS = 20
+FAINT_DELTA = 10      # grey levels below the paper that count as a (faint) mark
+LEFTOVER_DELTA = 14   # same, for marks left over next to dark writing
 CONF_OK = 85.0           # every character must reach this to be accepted
 CONF_UNREADABLE = 30.0
 VOTES_REQUIRED = 6        # of 6 distorted variants must give the same character
@@ -43,6 +47,8 @@ MATH_CHARS = set("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
 CASE_BY_SIZE = set("cosuvwxzCOSUVWXZ")
 CASE_LOWER_SURE, CASE_UPPER_SURE = 0.75, 1.3  # height / digit height, see _recognize_math
 MAX_CASE_DOUBTS = 3
+DIGIT_LOOKALIKES = set("oOlI|/zZsSbgqB")  # letters/symbols a handwritten digit may be read as
+DIGIT_AGREE_P = 0.8
 MATH_KINDS = {"expression", "numeric", "quantity", "equation", "solution_set", "vector", "matrix"}
 ENGINE = "tesseract-glyph-1"
 
@@ -312,6 +318,21 @@ def _recognize_math(img: Image.Image):
         else:  # stable, but the runner-up must also stay clearly behind on average
             margin = min(margin, sum(m for _, _, m in votes) / len(votes))
         results.append((text, conf, margin))
+    # second opinion on digits from an independent local model (if configured): a digit is accepted
+    # only when both agree, and a letter/symbol that the model sees as a digit goes to a person
+    second = {}
+    dm = digits.model()
+    if dm is not None:
+        idx = [k for k, (t, _, _) in enumerate(results) if len(t) == 1 and (t.isdigit() or t in DIGIT_LOOKALIKES)]
+        if idx:
+            ink = 255.0 - a.astype(np.float64)
+            masks = []
+            for k in idx:
+                g = glyphs[k]
+                m = np.isin(lab[g["y0"]:g["y1"], g["x0"]:g["x1"]], g["ids"])
+                masks.append(ink[g["y0"]:g["y1"], g["x0"]:g["x1"]] * m)
+            for k, pr in zip(idx, dm.probs(masks)):
+                second[k] = (int(pr.argmax()), float(pr.max()))
     # reference height for deciding letter case: digits / unambiguous capitals
     refs = [g["y1"] - g["y0"] for g, (t, _, _) in zip(glyphs, results)
             if len(t) == 1 and not g["sup"] and (t.isdigit() or (t.isupper() and t not in CASE_BY_SIZE))]
@@ -329,6 +350,15 @@ def _recognize_math(img: Image.Image):
         elif text == "7" and _seven_has_flag(lab, g):
             conf = min(conf, CONF_OK - 1)
             notes.append(f"{i} 文字目が 1 と 7 のどちらか判別できない")
+        if i - 1 in second and not mark:
+            label, p = second[i - 1]
+            if text.isdigit() and (label != int(text) or p < DIGIT_AGREE_P):
+                conf = min(conf, CONF_OK - 1)
+                notes.append(f"{i} 文字目: 2 つの認識器の読みが一致しない ({text} / "
+                             f"{'数字以外' if label == digits.NOT_DIGIT else label})")
+            elif not text.isdigit() and label != digits.NOT_DIGIT and p >= 0.5:
+                conf = min(conf, CONF_OK - 1)
+                notes.append(f"{i} 文字目: 文字 {text} とも数字 {label} とも読める")
         if len(text) == 1 and text in CASE_BY_SIZE:
             # x/X, c/C ... differ only in size. Measured height ratios to digits: print lowercase
             # 0.62-0.88, uppercase 0.94-1.13; handwriting-like 0.5-1.2 vs 0.6-1.4. Only clear cases are
@@ -385,9 +415,11 @@ def recognize(crop: Image.Image, kind: str | None) -> dict:
     dark = int(ndimage.binary_opening(a < 140, structure=np.ones((2, 2))).sum())
     # faint marks: anything clearly darker than this crop's own paper after light smoothing
     smooth = ndimage.gaussian_filter(a, 1.0)
-    marks = ndimage.binary_opening(smooth < np.median(smooth) - FAINT_DELTA, structure=np.ones((2, 2)))
-    light = int(marks.sum())
-    res = {"ink": dark, "engine": ENGINE, "text": "", "confidence": None}
+    paper = np.median(smooth)
+    light = int(ndimage.binary_opening(smooth < paper - FAINT_DELTA, structure=np.ones((2, 2))).sum())
+    marks = ndimage.binary_opening(smooth < paper - LEFTOVER_DELTA, structure=np.ones((2, 2)))
+    dm = digits.model()
+    res = {"ink": dark, "engine": ENGINE + (f"+digits-{dm.digest}" if dm else ""), "text": "", "confidence": None}
     if dark < BLANK_PIXELS:
         if light >= FAINT_PIXELS:
             return {**res, "status": R_UNCERTAIN, "note": "薄い筆跡"}
