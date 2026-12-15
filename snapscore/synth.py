@@ -1,0 +1,163 @@
+"""Synthetic (artificial) data for development, tests and demos.
+
+No real exam, student or answer data is used anywhere in development.
+Filled answer sheets are simulated by drawing text onto the printed sheet and
+then distorting the page like a scanner would (rotation, shift, noise).
+"""
+from __future__ import annotations
+
+import io
+import random
+import re
+
+import numpy as np
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from .sheets import ID_COL, ID_ROW, ID_X0, ID_Y0, pdf_to_images
+
+FONTS = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSerif.ttf",
+]
+JP_FONT = "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf"
+
+QUESTION_PAPER = """数学・物理 確認テスト (人工データ)
+問1 次の計算をせよ。
+(1) 1/4 + 1/4 を計算せよ。 [5点]
+(2) (x+1)^2 を展開せよ。 [5点]
+(3) 3x + 1 = 7 を解け。 [5点]
+問2 円周率の近似値を小数第2位まで求めよ。 [5点]
+問3 長さ 1 m を表す量を答えよ。 [5点]
+問4 次の中から素数をすべて選べ。 ア: 4 イ: 5 ウ: 9 エ: 7 [5点]
+問5 x/x を簡単にせよ。 [5点]
+問6 √2 が無理数であることを証明せよ。 [10点]
+問7 ベクトル a = (1, 2), b = (3, 1) の和を求めよ。 [5点]
+問8 f(x) = x^3 の導関数を求めよ。途中式も書くこと。 [5点]
+"""
+
+ANSWER_KEY = """模範解答
+問1
+(1) 1/2
+(2) x^2+2x+1
+(3) x = 2
+問2 3.14 (許容誤差 ±0.01)
+問3 1 m
+問4 イ, エ
+問5 1
+問6 (証明略) 背理法による。
+問7 (4, 3)
+問8 3x^2
+"""
+
+# Student answer patterns used by the demo (item id -> text). "" = blank,
+# "@scribble" = illegible strokes, "@faint" = a faint mark.
+DEMO_STUDENTS = {
+    "240001": {"1-1": "2/4", "1-2": "x^2+2x+1", "1-3": "x=2", "2": "3.145", "3": "100 cm",
+               "4": "イ,エ", "5": "1", "6": "@proof", "7": "(4,3)", "8": "3x^2"},
+    "240002": {"1-1": "1/2", "1-2": "(x+1)^2", "1-3": "x=3", "2": "3.20", "3": "1 kg",
+               "4": "イ", "5": "x/x", "6": "", "7": "(4,4)", "8": "3x^2"},
+    "240003": {"1-1": "0.5", "1-2": "x^2+2x+1", "1-3": "", "2": "3.14", "3": "1000 mm",
+               "4": "エ,イ", "5": "1", "6": "@proof", "7": "(4,3)", "8": "x^3"},
+    "240004": {"1-1": "@scribble", "1-2": "x^2+1", "1-3": "x=2", "2": "3.1", "3": "1 m",
+               "4": "ア", "5": "1", "6": "@proof", "7": "(4,3)", "8": "3x^2"},
+}
+
+
+def _font(size, jp=False, rng=None):
+    if jp:
+        return ImageFont.truetype(JP_FONT, size)
+    return ImageFont.truetype((rng or random).choice(FONTS), size)
+
+
+def fill_page(page: Image.Image, layout: dict, page_no: int, student_id: str | None,
+              answers: dict, rng: random.Random, ambiguous_bubble=False) -> Image.Image:
+    img = page.convert("L").copy()
+    d = ImageDraw.Draw(img)
+    s = img.width / 210.0
+    if student_id:
+        for col, ch in enumerate(student_id):
+            cx = (ID_X0 + col * ID_COL) * s
+            cy = (ID_Y0 + 2 + int(ch) * ID_ROW + 1) * s
+            r = 1.6 * s
+            d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=rng.randint(10, 60))
+            d.text((cx - 1.5 * s, (ID_Y0 - 7.5) * s), ch, fill=30, font=_font(int(4 * s), rng=rng))
+        if ambiguous_bubble:
+            cx, cy = ID_X0 * s, (ID_Y0 + 2 + 9 * ID_ROW + 1) * s
+            d.ellipse((cx - 1.6 * s, cy - 1.6 * s, cx + 1.6 * s, cy + 1.6 * s), fill=40)
+    for iid, text in answers.items():
+        box = layout["boxes"].get(iid)
+        if not box or box["page"] != page_no or not text:
+            continue
+        x = (box["x"] + 3 + rng.uniform(0, 4)) * s
+        y = (box["y"] + 3 + rng.uniform(0, 2)) * s
+        if text == "@scribble":
+            pts = [(x + rng.uniform(0, 30 * s), y + rng.uniform(0, 9 * s)) for _ in range(14)]
+            d.line(pts, fill=20, width=max(2, int(0.5 * s)), joint="curve")
+        elif text == "@faint":
+            d.line([(x, y + 4 * s), (x + 3 * s, y + 4.3 * s)], fill=150, width=2)
+        elif text == "@proof":
+            f = _font(int(4.2 * s), jp=True)
+            lines = ["√2 = p/q (既約) と仮定すると", "p^2 = 2q^2 より p は偶数 ...", "よって矛盾。"]
+            for i, ln in enumerate(lines):
+                d.text((x, y + i * 7 * s), ln, fill=25, font=f)
+        elif text == "@ambiguous17":
+            # a '1' with a long flag: deliberately between '1' and '7'
+            w = max(3, int(0.6 * s))
+            d.line([(x + 1.5 * s, y + 1 * s), (x + 4.5 * s, y + 1 * s)], fill=25, width=w)
+            d.line([(x + 4.2 * s, y + 1 * s), (x + 3.0 * s, y + 9 * s)], fill=25, width=w)
+            d.line([(x + 1.0 * s, y + 3.0 * s), (x + 4.2 * s, y + 1 * s)], fill=25, width=w)
+        else:
+            jp = any(ord(c) > 0x2E80 for c in text)
+            size = int(rng.uniform(5.5, 6.5) * s)
+            path = JP_FONT if jp else rng.choice(FONTS)
+            draw_math(d, x, y, text, ImageFont.truetype(path, size),
+                      ImageFont.truetype(path, int(size * 0.62)), rng.randint(10, 50))
+    return img
+
+
+def draw_math(d, x, y, text, font, small, fill):
+    """Draw linear text, rendering ^n / ^(..) as raised superscripts."""
+    for m in re.finditer(r"\^(\([^)]*\)|[0-9a-z])|([^^]+)", text):
+        if m.group(2):
+            d.text((x, y), m.group(2), font=font, fill=fill)
+            x += d.textlength(m.group(2), font=font) + 1
+        else:
+            sup = m.group(1).strip("()")
+            d.text((x + 1, y - font.size * 0.22), sup, font=small, fill=fill)
+            x += d.textlength(sup, font=small) + 3
+
+
+def scanify(img: Image.Image, rng: random.Random, angle=None, quality="normal") -> Image.Image:
+    """Simulate a scanner: slight rotation, shift, noise, blur."""
+    angle = rng.uniform(-1.2, 1.2) if angle is None else angle
+    out = img.rotate(angle, resample=Image.BICUBIC, fillcolor=245,
+                     translate=(rng.uniform(-15, 15), rng.uniform(-15, 15)))
+    if quality == "blurry":
+        out = out.filter(ImageFilter.GaussianBlur(6))
+    elif quality == "lowres":
+        out = out.resize((out.width // 4, out.height // 4))
+    else:
+        out = out.filter(ImageFilter.GaussianBlur(0.6))
+    arr = np.asarray(out, dtype=np.float32)
+    arr = arr + np.random.default_rng(rng.randint(0, 2**31)).normal(0, 8, arr.shape)
+    out = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+    return out
+
+
+def make_student_pdf(template_pdf: bytes, layout: dict, student_id: str | None, answers: dict,
+                     seed: int, quality="normal", drop_pages=(), ambiguous_bubble=False) -> bytes:
+    """A scanned, filled answer sheet as a multi-page PDF of images."""
+    rng = random.Random(seed)
+    pages = pdf_to_images(template_pdf, dpi=200)
+    scans = []
+    for i, page in enumerate(pages, start=1):
+        if i in drop_pages:
+            continue
+        filled = fill_page(page, layout, i, student_id, answers, rng, ambiguous_bubble)
+        scans.append(scanify(filled, rng, quality=quality).convert("RGB"))
+    buf = io.BytesIO()
+    scans[0].save(buf, format="PDF", save_all=True, append_images=scans[1:], resolution=200)
+    return buf.getvalue()

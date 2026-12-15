@@ -1,0 +1,321 @@
+"""Answer recognition with a local OCR engine (Tesseract, run as a subprocess).
+
+The recognizer sees only the cropped answer image. It never receives the
+answer key, so recognition cannot be steered toward the correct answer.
+Outcomes are kept distinct: recognized / blank / unreadable / uncertain.
+Low confidence never silently becomes a final answer.
+
+For mathematical answers the line is segmented into glyphs (connected
+components), each glyph is classified separately (one Tesseract process per
+answer, one "page" per glyph) and the layout (raised, smaller glyphs =
+exponents; wide gaps = spaces) is reconstructed deterministically. This gives
+a confidence for every character, so a single doubtful character (e.g. 1 vs 7)
+makes the whole answer "uncertain".
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from html.parser import HTMLParser
+
+import numpy as np
+from PIL import Image, ImageOps
+from scipy import ndimage
+
+from .engine import R_BLANK, R_OK, R_UNCERTAIN, R_UNREADABLE
+from .mathexpr import MathParseError, parse
+
+BLANK_PIXELS = 30        # fewer dark pixels than this: nothing written
+FAINT_PIXELS = 30        # light-grey pixels above this with no dark ink: faint marks
+CONF_OK = 85.0           # every character must reach this to be accepted
+CONF_UNREADABLE = 30.0
+MIN_MARGIN = 25.0         # top choice must beat any different character by this much
+MAX_GLYPHS = 60
+MATH_CHARS = set("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+-*/^()=.,[]|")
+# letters whose upper and lower case differ (almost) only in size
+CASE_BY_SIZE = set("cosuvwxzCOSUVWXZ")
+MATH_KINDS = {"expression", "numeric", "quantity", "equation", "solution_set", "vector", "matrix"}
+ENGINE = "tesseract-glyph-1"
+
+
+def available() -> bool:
+    return shutil.which("tesseract") is not None
+
+
+def _env():
+    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "OMP_THREAD_LIMIT": "1"}
+
+
+def _tsv_words(tsv: str):
+    """[(page, text, conf)] from Tesseract TSV output."""
+    out = []
+    for line in tsv.splitlines()[1:]:
+        cols = line.split("\t")
+        if len(cols) == 12 and cols[11].strip():
+            try:
+                out.append((int(cols[1]), cols[11].strip(), float(cols[10])))
+            except ValueError:
+                pass
+    return out
+
+
+def _run(images: list[Image.Image], lang: str, psm: int, fmt: str, extra=(), timeout=60) -> str:
+    with tempfile.TemporaryDirectory(prefix="ocr-", dir=os.environ.get("SNAPSCORE_TMP")) as td:
+        paths = []
+        for i, im in enumerate(images):
+            p = os.path.join(td, f"{i:03d}.png")
+            im.save(p)
+            paths.append(p)
+        listfile = os.path.join(td, "list.txt")
+        with open(listfile, "w") as f:
+            f.write("\n".join(paths) + "\n")
+        r = subprocess.run(["tesseract", listfile, "stdout", "-l", lang, "--psm", str(psm), *extra, fmt],
+                           capture_output=True, text=True, timeout=timeout, env=_env(), check=False)
+    return r.stdout
+
+
+def _tesseract_pages(images: list[Image.Image], lang: str, psm: int, timeout=60):
+    return _tsv_words(_run(images, lang, psm, "tsv", timeout=timeout))
+
+
+class _HocrChoices(HTMLParser):
+    """Collect, per page, the word text and the LSTM alternatives per timestep."""
+
+    def __init__(self):
+        super().__init__()
+        self.pages: dict[int, dict] = {}
+        self.page = 0
+        self.mode = None
+        self.cur_conf = None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        cls, title, ident = a.get("class", ""), a.get("title", ""), a.get("id", "")
+        if cls == "ocr_page":
+            self.page += 1
+            self.pages[self.page] = {"text": "", "steps": []}
+        elif cls == "ocrx_word":
+            self.mode = "word"
+        elif cls == "ocrx_cinfo" and ident.startswith("lstm_choices"):
+            self.pages[self.page]["steps"].append([])
+            self.mode = None
+        elif cls == "ocrx_cinfo" and ident.startswith("choice"):
+            m = re.search(r"x_confs ([0-9.]+)", title)
+            self.cur_conf = float(m.group(1)) if m else 0.0
+            self.mode = "choice"
+
+    def handle_endtag(self, tag):
+        if self.mode == "choice":
+            self.mode = None
+
+    def handle_data(self, data):
+        if self.mode == "word" and data.strip():
+            self.pages[self.page]["text"] += data.strip()
+        elif self.mode == "choice" and data:
+            self.pages[self.page]["steps"][-1].append((data, self.cur_conf))
+
+
+def _same(a: str, b: str) -> bool:
+    return a == b or (a.lower() == b.lower() and a in CASE_BY_SIZE)
+
+
+def _classify_glyphs(images: list[Image.Image]):
+    """Per glyph: (text, top confidence, margin to the best different alternative)."""
+    parser = _HocrChoices()
+    parser.feed(_run(images, "eng", 10, "hocr", extra=("-c", "lstm_choice_mode=2")))
+    out = []
+    for i in range(1, len(images) + 1):
+        page = parser.pages.get(i)
+        if not page or not page["text"] or not page["steps"]:
+            out.append(("", 0.0, 0.0))
+            continue
+        top_conf, margin, chars = 100.0, 100.0, []
+        for step in page["steps"]:
+            if not step:
+                continue
+            best_char, best = step[0]
+            # competitors that could not appear in a math answer are irrelevant
+            alt = max((c for ch, c in step[1:] if not _same(ch, best_char) and ch in MATH_CHARS), default=0.0)
+            top_conf, margin = min(top_conf, best), min(margin, best - alt)
+            if not chars or not _same(chars[-1], best_char):
+                chars.append(best_char)
+        out.append(("".join(chars), top_conf, margin))
+    return out
+
+
+def _prepare(crop: Image.Image) -> Image.Image:
+    g = crop.convert("L")
+    bbox = ImageOps.invert(g).point(lambda v: 255 if v > 90 else 0).getbbox()
+    if bbox:
+        x0, y0, x1, y1 = bbox
+        g = g.crop((max(0, x0 - 6), max(0, y0 - 6), min(g.width, x1 + 6), min(g.height, y1 + 6)))
+    g = ImageOps.expand(g, border=20, fill=255)
+    if g.height < 60:
+        g = g.resize((g.width * 2, g.height * 2), Image.LANCZOS)
+    return g
+
+
+def segment(img: Image.Image):
+    """Split one line of writing into glyphs with layout information."""
+    a = np.asarray(img.convert("L"))
+    lab, _ = ndimage.label(a < 170, structure=np.ones((3, 3)))
+    comps = []
+    for i, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None or (lab[sl] == i).sum() < 6:
+            continue
+        comps.append([sl[1].start, sl[1].stop, sl[0].start, sl[0].stop, [i]])
+    comps.sort()
+    glyphs = []
+    for c in comps:  # merge vertically stacked parts ('=', 'i', ...)
+        if glyphs:
+            m = glyphs[-1]
+            overlap = min(m[1], c[1]) - max(m[0], c[0])
+            if overlap > 0.4 * min(m[1] - m[0], c[1] - c[0]):
+                m[0], m[1] = min(m[0], c[0]), max(m[1], c[1])
+                m[2], m[3] = min(m[2], c[2]), max(m[3], c[3])
+                m[4] += c[4]
+                continue
+        glyphs.append(c)
+    if not glyphs:
+        return a, lab, [], 0.0, 0.0
+    hmax = max(g[3] - g[2] for g in glyphs)
+    tall = [g for g in glyphs if g[3] - g[2] > 0.5 * hmax]
+    h = float(np.percentile([g[3] - g[2] for g in tall], 75))
+    base = float(np.median([g[3] for g in tall]))
+    out = []
+    for g in glyphs:
+        gh = g[3] - g[2]
+        sup = g[3] < base - 0.45 * h and 0.25 * h < gh < 0.85 * h
+        out.append({"x0": g[0], "x1": g[1], "y0": g[2], "y1": g[3], "ids": g[4], "sup": bool(sup)})
+    return a, lab, out, h, base
+
+
+def _glyph_image(a, lab, g, h, base):
+    top = base - h
+    if g["sup"]:
+        y0, y1 = g["y0"], g["y1"]
+    else:
+        y0, y1 = int(max(0, min(g["y0"], top - 0.3 * h))), int(max(g["y1"], base + 0.3 * h))
+    region = a[y0:y1, g["x0"]:g["x1"]].copy()
+    region[~np.isin(lab[y0:y1, g["x0"]:g["x1"]], g["ids"])] = 255
+    im = Image.fromarray(region)
+    if g["sup"]:
+        s = h / max(1, g["y1"] - g["y0"])
+        im = im.resize((max(1, int(im.width * s)), max(1, int(im.height * s))), Image.LANCZOS)
+    return ImageOps.expand(im, border=max(8, int(h * 0.4)), fill=255)
+
+
+def _punctuation(g, h, base):
+    """Classify small marks by geometry alone (isolated dots are ambiguous to OCR).
+
+    Returns None whenever the shape is not clearly one of the marks below.
+    """
+    gh, gw = g["y1"] - g["y0"], g["x1"] - g["x0"]
+    if g["sup"] or len(g["ids"]) != 1 or gw == 0:
+        return None
+    aspect = gh / gw
+    if gh < 0.22 * h and 0.7 <= aspect <= 1.35:
+        if abs(g["y1"] - base) < 0.1 * h:
+            return "."
+        if abs((g["y0"] + g["y1"]) / 2 - (base - 0.45 * h)) < 0.12 * h:
+            return "*"
+    if gh < 0.4 * h and aspect >= 1.6 and g["y0"] > base - 0.35 * h and g["y1"] > base:
+        return ","
+    if gw > 2.5 * gh and gh < 0.25 * h and abs((g["y0"] + g["y1"]) / 2 - (base - 0.45 * h)) < 0.2 * h:
+        return "-"
+    return None
+
+
+def _recognize_math(img: Image.Image):
+    a, lab, glyphs, h, base = segment(img)
+    if not glyphs:
+        return "", 0.0, "文字を検出できない"
+    if len(glyphs) > MAX_GLYPHS:
+        return "", 0.0, "文字数が多すぎる"
+    results = _classify_glyphs([_glyph_image(a, lab, g, h, base) for g in glyphs])
+    # reference height for deciding letter case: digits / unambiguous capitals
+    refs = [g["y1"] - g["y0"] for g, (t, _, _) in zip(glyphs, results)
+            if len(t) == 1 and not g["sup"] and (t.isdigit() or (t.isupper() and t not in CASE_BY_SIZE))]
+    ref = float(np.median(refs)) if refs else None
+    chars, confs, notes = [], [], []
+    for i, (g, (text, conf, margin)) in enumerate(zip(glyphs, results), start=1):
+        mark = _punctuation(g, h, base)
+        if mark:
+            text, conf, margin = mark, 95.0, 100.0
+        if not text:
+            return "", 0.0, f"{i} 文字目を認識できない"
+        if margin < MIN_MARGIN:
+            conf = min(conf, CONF_OK - 1)
+            notes.append(f"{i} 文字目が曖昧 ({text})")
+        if len(text) == 1 and text in CASE_BY_SIZE:
+            if ref is None:
+                conf = min(conf, CONF_OK - 1)
+                notes.append(f"{i} 文字目の大文字/小文字を判定できない")
+            else:
+                gh = (g["y1"] - g["y0"]) * (1 if not g["sup"] else 0.6)
+                text = text.lower() if gh < 0.8 * ref else text.upper()
+        if not all(c in MATH_CHARS for c in text):
+            notes.append("数式に使えない文字を含む")
+            conf = min(conf, CONF_OK - 1)
+        chars.append((g, text))
+        confs.append(conf)
+    out = []
+    prev = None
+    for g, text in chars:
+        if prev is not None and g["x0"] - prev["x1"] > 0.55 * h and not g["sup"]:
+            out.append(" ")
+        if g["sup"]:
+            if prev is not None and prev["sup"] and out and out[-1].startswith("^"):
+                out[-1] = out[-1] + text
+            else:
+                out.append("^" + text)
+        else:
+            out.append(text)
+        prev = g
+    final = "".join(f"^({p[1:]})" if p.startswith("^") and len(p) > 2 else p for p in out)
+    return final, min(confs), "; ".join(notes)
+
+
+def recognize(crop: Image.Image, kind: str | None) -> dict:
+    """Return {status, text, confidence, ink, engine[, note]}."""
+    a = np.asarray(crop.convert("L"), dtype=np.float32)
+    dark = int(ndimage.binary_opening(a < 140, structure=np.ones((2, 2))).sum())
+    light = int(ndimage.binary_opening(a < 200, structure=np.ones((2, 2))).sum())
+    res = {"ink": dark, "engine": ENGINE, "text": "", "confidence": None}
+    if dark < BLANK_PIXELS:
+        if light - dark >= FAINT_PIXELS:
+            return {**res, "status": R_UNCERTAIN, "note": "薄い筆跡"}
+        return {**res, "status": R_BLANK}
+    if kind == "manual":
+        # written work is evaluated by a person from the image itself
+        return {**res, "status": R_OK, "text": "[記述解答: 画像を参照]"}
+    if not available():
+        return {**res, "status": R_UNREADABLE, "engine": "none", "note": "OCR エンジンがありません"}
+    img = _prepare(crop)
+    note = ""
+    if kind in MATH_KINDS:
+        text, conf, note = _recognize_math(img)
+    else:
+        words = _tesseract_pages([img], "jpn+eng" if kind in ("choice", "text") else "eng",
+                                 7 if crop.height < 200 else 6)
+        text = " ".join(t for _, t, _ in words)
+        conf = min((c for _, _, c in words), default=0.0)
+    text = " ".join(text.split())
+    res.update(text=text, confidence=round(conf, 1))
+    if note:
+        res["note"] = note
+    if not text:
+        return {**res, "status": R_UNREADABLE}
+    if conf < CONF_UNREADABLE:
+        return {**res, "status": R_UNREADABLE}
+    if conf < CONF_OK:
+        return {**res, "status": R_UNCERTAIN}
+    if kind in MATH_KINDS and kind != "quantity":
+        try:
+            parse(text)
+        except MathParseError:
+            return {**res, "status": R_UNCERTAIN, "note": "数式として解釈できない"}
+    return {**res, "status": R_OK}

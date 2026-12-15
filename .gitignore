@@ -1,0 +1,10 @@
+# Confidential runtime data and local models never enter the repository.
+data/
+*.db
+*.db-wal
+*.db-shm
+models/
+*.gguf
+__pycache__/
+*.pyc
+.pytest_cache/
