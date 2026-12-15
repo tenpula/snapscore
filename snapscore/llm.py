@@ -31,7 +31,7 @@ SCHEMA = {
         "kind": {"type": "string", "enum": list(KINDS)},
         "answer": {"type": "string"},
         "tolerance_abs": {"type": ["number", "null"]},
-        "required_form": {"type": ["string", "null"], "enum": list(FORMS) + [None]},
+        "required_form": {"enum": list(FORMS) + [None]},
         "requires_work": {"type": "boolean"},
         "manual_reason": {"type": ["string", "null"]},
     },

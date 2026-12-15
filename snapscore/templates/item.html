@@ -1,0 +1,40 @@
+{% extends "base.html" %}{% from "macros.html" import csrf %}{% block body %}
+<h1>{{ it.label }} {% if it.confirmed %}<span class="tag g-auto">確認済み</span>{% else %}<span class="tag g-review">要確認</span>{% endif %}</h1>
+{% for x in it.issues %}<div class="flash error">{{ x }}</div>{% endfor %}
+<div class="row"><form method="post" class="card">{{ csrf() }}
+<p>ラベル <input type="text" name="label" value="{{ it.label }}"></p>
+<p>問題文 <textarea name="question_text">{{ it.question_text or '' }}</textarea></p>
+<p>模範解答 <textarea name="answer_text">{{ it.answer_text or '' }}</textarea></p>
+<div class="row"><p>配点 <input type="number" step="any" name="points" value="{{ it.points if it.points is not none else '' }}"></p>
+<p>解答欄の高さ (mm) <input type="number" name="box_height" value="{{ it.box_height }}"></p></div>
+{% if not has_sheets %}<button name="action" value="save" class="secondary">修正を保存</button>{% endif %}
+<button name="action" value="confirm">内容を確認済みにする</button>
+{% if not has_sheets %}<button name="action" value="delete" class="danger">削除</button>{% endif %}</form>
+<div class="card"><h2 style="margin-top:0">採点ルール</h2>
+{% if approved %}<p>承認済み: v{{ approved.version }} ({{ approved.source }}, {{ approved.approved_by }})</p><pre>{{ approved.rule|pretty }}</pre>{% else %}<p class="tag g-no_rule">未承認 — この設問は採点されません</p>{% endif %}
+<form method="post">{{ csrf() }}<input type="hidden" name="engine" value="rule">
+<button name="action" value="propose" class="secondary">規則ベースで提案</button>
+<button name="action" value="propose" class="secondary" onclick="this.form.engine.value='llm'">ローカル LLM で提案</button></form>
+<form method="post" style="margin-top:10px">{{ csrf() }}<p>ルールを直接編集 (JSON) — 保存すると提案として登録されます</p>
+<textarea name="rule_json" rows="8">{{ rule_text or ((approved.rule if approved else {"kind": "expression", "points": it.points, "answer": it.answer_text or ""})|pretty) }}</textarea>
+<button name="action" value="save_rule">提案として保存</button> {% if has_sheets %}<button name="action" value="preview" class="secondary">変更の影響を確認</button>{% endif %}</form>
+<details><summary class="muted">ルールの書式</summary><pre>kind: expression | numeric | quantity | choice | text | equation | solution_set | vector | matrix | manual
+points, answer, alternatives[], partial[{answer, points, note}], requires_work, manual_reason
+expression: domain["x != 0"], required_form (expanded|factored|rationalized), on_form_violation (incorrect|review)
+numeric: tolerance{abs|rel}, sig_figs, required_form (lowest_terms|decimal)
+quantity: tolerance, sig_figs, unit_policy (convertible|exact), unit_missing (review|incorrect)
+choice: options[] / text: case_sensitive, on_mismatch (review|incorrect)</pre></details></div></div>
+{% if preview %}<div class="card"><h2 style="margin-top:0">変更の影響: {{ preview.changes|length }} / {{ preview.total }} 件</h2>
+<table><tr><th>学籍番号</th><th>解答</th><th>現在</th><th>変更後</th><th>理由</th></tr>{% for c in preview.changes %}
+<tr><td>{{ c.student_id }}</td><td>{{ c.text }}</td><td>{{ STATUS.get(c.old_status, '-') }} {{ c.old_score if c.old_score is not none else '' }}</td>
+<td>{{ STATUS.get(c.new_status) }} {{ c.new_score if c.new_score is not none else '' }}{% if c.human_locked %} <span class="tag g-conflict">人間の採点: 承認なしには変更されません</span>{% endif %}</td><td>{{ c.reason }}</td></tr>{% endfor %}</table></div>{% endif %}
+<h2>ルールの履歴</h2><table><tr><th>版</th><th>状態</th><th>出所</th><th>内容</th><th>注記</th><th></th></tr>
+{% for r in rules %}<tr><td>v{{ r.version }}</td><td>{{ {'proposed':'提案','approved':'承認済み','superseded':'旧版','rejected':'却下'}[r.status] }}</td><td>{{ r.source }}<div class="muted">{{ r.created_by }}</div></td>
+<td><pre>{{ r.rule|pretty }}</pre></td><td>{% for n in r.notes %}<div>{{ n }}</div>{% endfor %}</td>
+<td>{% if r.status == 'proposed' %}<form method="post">{{ csrf() }}<input type="hidden" name="rule_id" value="{{ r.id }}"><button name="action" value="approve">承認</button> <button name="action" value="reject" class="secondary">却下</button></form>{% endif %}</td></tr>{% endfor %}</table>
+{% if runs %}<h2>ローカル LLM の入出力 (この端末内にのみ保存)</h2><table><tr><th>モデル</th><th>採用</th><th>出力</th><th>理由</th><th>秒</th></tr>
+{% for r in runs %}<tr><td>{{ r.model }}</td><td>{{ '採用 (提案)' if r.accepted else '拒否' }}</td><td><pre>{{ r.raw_output }}</pre></td><td>{{ r.errors }}</td><td>{{ r.seconds }}</td></tr>{% endfor %}</table>{% endif %}
+{% if not has_sheets %}<h2>設問の分割 (証明部分と最終解答部分など)</h2><form method="post" class="card">{{ csrf() }}
+<textarea name="parts">[{"label": "{{ it.label }}-証明", "points": 6, "box_height": 60, "answer_text": ""}, {"label": "{{ it.label }}-値", "points": 4, "answer_text": "{{ it.answer_text or '' }}"}]</textarea>
+<button name="action" value="split" class="secondary">分割</button></form>{% endif %}
+{% endblock %}

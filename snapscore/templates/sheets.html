@@ -1,0 +1,18 @@
+{% extends "base.html" %}{% from "macros.html" import csrf %}{% block body %}
+<h1>解答用紙</h1>
+<div class="row"><form method="post" enctype="multipart/form-data" class="card">{{ csrf() }}
+<h2 style="margin-top:0">一括登録</h2><p>スキャンした PDF / 画像 (複数可)。同一ファイルの再登録は無視されます。</p>
+<input type="file" name="files" multiple accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff"> <button name="action" value="upload">登録して認識</button></form>
+<form method="post" class="card">{{ csrf() }}<h2 style="margin-top:0">名簿 (任意)</h2><p class="muted">CSV: 学籍番号,氏名 — 登録すると名簿にない学籍番号を検出します</p>
+<textarea name="roster" rows="4"></textarea><button name="action" value="roster" class="secondary">名簿を登録</button></form></div>
+{% if att.pages %}<h2>対応付けできなかったページ ({{ att.pages|length }})</h2><table><tr><th>画像</th><th>ファイル</th><th>問題</th><th>対応</th></tr>
+{% for p in att.pages %}<tr><td style="width:280px"><img class="ans" src="{{ url_for('file', eid=E.id, rel=p.image_path) }}" style="max-height:300px"></td>
+<td>{{ p.filename }}<div class="muted">{{ p.page_index + 1 }} 枚目 / ページ番号 {{ p.page_no or '不明' }}</div></td><td>{% for i in p.issues %}<div>{{ i }}</div>{% endfor %}</td>
+<td><form method="post">{{ csrf() }}<input type="hidden" name="page_id" value="{{ p.id }}">{% if p.page_no %}<input type="text" name="student_id" placeholder="学籍番号"> <button name="action" value="assign">この学生に割り当て</button>{% endif %}
+<button name="action" value="discard" class="secondary">破棄</button></form></td></tr>{% endfor %}</table>{% endif %}
+{% if att.missing_pages %}<h2>ページの欠落</h2><ul>{% for m in att.missing_pages %}<li>{{ m.student_id }}: {{ m.pages|join(', ') }} ページ</li>{% endfor %}</ul>{% endif %}
+<h2>登録済みファイル</h2><table><tr><th>#</th><th>ファイル</th><th>状態</th><th>問題</th></tr>
+{% for s in sheets %}<tr><td>{{ s.id }}</td><td>{{ s.filename }}</td><td>{{ {'registered':'処理待ち','processed':'処理済み','needs_attention':'要対応','error':'処理エラー'}[s.status] }}</td><td>{% for i in json.loads(s.issues) %}<div>{{ i }}</div>{% endfor %}</td></tr>{% endfor %}</table>
+{% set failed = jobs|selectattr('status', 'equalto', 'failed')|list %}{% if failed %}<h2>失敗した処理</h2><table>{% for j in failed %}<tr><td>{{ j.kind }} {{ j.target }}</td><td>{{ j.error }}</td><td>試行 {{ j.attempts }}</td></tr>{% endfor %}</table>
+<form method="post">{{ csrf() }}<button name="action" value="retry">失敗した処理のみ再実行</button></form>{% endif %}
+{% endblock %}

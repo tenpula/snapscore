@@ -1,0 +1,29 @@
+{% extends "base.html" %}{% from "macros.html" import csrf %}{% block body %}
+{% set a = d.answer %}{% set cur = d.current %}
+<h1>{{ a.student_id }} / {{ d.item.label }}
+{% if cur %}<span class="tag g-{{ 'human' if cur.source == 'human' else '' }}">{{ STATUS[cur.status] }}{% if cur.score is not none %} {{ cur.score }} / {{ d.item.points }} 点{% endif %}</span>{% else %}<span class="tag g-no_rule">未採点</span>{% endif %}
+{% if next_group %}<span class="muted">連続処理中</span>{% endif %}</h1>
+<div class="row"><div class="card"><h2 style="margin-top:0">学生の解答 (元画像)</h2>
+<img class="ans" src="{{ url_for('file', eid=E.id, rel=a.crop_path) }}">
+<p>認識結果: <code>{{ a.text }}</code> <span class="tag">{{ RECOG[a.recog_status] }}</span>
+{% if d.ocr.confidence is not none %}<span class="muted">信頼度 {{ d.ocr.confidence }}</span>{% endif %} {% if d.ocr.note %}<span class="muted">({{ d.ocr.note }})</span>{% endif %}
+{% if a.corrected_by %}<span class="muted">— {{ a.corrected_by }} が確認・修正 (OCR: {{ d.ocr.text }})</span>{% endif %}</p>
+{% if d.page %}<p class="muted">出典: {{ d.page.filename }} の {{ d.page.page_index + 1 }} 枚目 (解答用紙 {{ d.page.page_no }} ページ) — <a href="{{ url_for('file', eid=E.id, rel=d.page.image_path) }}" target="_blank">ページ全体</a></p>{% endif %}
+{% if not E.finalized %}<form method="post">{{ csrf() }}<p>認識結果を確認・修正 (画像と照合してください。模範解答に合わせて書き換えないでください)</p>
+<div class="row"><input type="text" name="text" value="{{ a.text }}"><div><button name="action" value="correct">この内容で確定</button>
+<button name="action" value="correct" class="secondary" onclick="this.form.blank.value='1'">未解答として確定</button></div></div><input type="hidden" name="blank" value="0"></form>{% endif %}</div>
+<div class="card"><h2 style="margin-top:0">問題・模範解答・採点基準</h2><p>{{ d.item.question_text }}</p><p>模範解答: <code>{{ d.item.answer_text }}</code> ({{ d.item.points }} 点)</p>
+{% if d.approved_rule %}<pre>{{ d.approved_rule.rule|pretty }}</pre>{% else %}<p class="tag g-no_rule">採点ルール未承認</p>{% endif %}</div></div>
+<div class="row"><div class="card"><h2 style="margin-top:0">判定の根拠</h2>
+{% if cur %}<p><b>{{ STATUS[cur.status] }}</b> — {{ cur.reason }}{% if cur.source == 'human' %} ({{ cur.grader }}){% endif %}</p>
+{% if cur.comment %}<p>コメント: {{ cur.comment }}</p>{% endif %}
+{% if cur.evidence %}<table><tr><th>検査</th><th>対象</th><th>結果</th><th>詳細</th></tr>{% for c in cur.evidence %}<tr><td>{{ c.check }}</td><td>{{ c.against or '' }}</td><td>{{ c.result }}</td><td>{{ c.detail or '' }}</td></tr>{% endfor %}</table>{% endif %}
+<p class="muted">採点時の解答: <code>{{ cur.answer_text }}</code> / ルール #{{ cur.rule_id }} / エンジン {{ cur.engine_version }}</p>{% endif %}
+{% if d.pending %}<div class="flash error">承認済みルールによる再採点結果が人間の採点と異なります: {{ STATUS[d.pending.status] }} {{ d.pending.score if d.pending.score is not none else '' }} — {{ d.pending.reason }}
+<form method="post">{{ csrf() }}<button name="action" value="accept">再採点結果を採用</button> <button name="action" value="reject" class="secondary">人間の採点を維持</button></form></div>{% endif %}</div>
+<div class="card"><h2 style="margin-top:0">人間による採点</h2>{% if cur and cur.status == 'manual_pending' %}<p class="muted">手動採点が必要な理由: {{ cur.reason }}</p>{% endif %}
+{% if not E.finalized %}<form method="post">{{ csrf() }}<div class="row"><p>得点 (0〜{{ d.item.points }}) <input type="number" step="any" min="0" max="{{ d.item.points }}" name="score" required></p></div>
+<p>コメント <textarea name="comment" rows="3"></textarea></p><button name="action" value="grade">採点を登録</button></form>{% else %}<p>成績確定済みのため変更できません。</p>{% endif %}</div></div>
+<h2>履歴</h2><table><tr><th>日時</th><th>状態</th><th>結果</th><th>得点</th><th>出所</th><th>理由</th></tr>
+{% for h in d.history %}<tr><td>{{ h.created_at|dt }}</td><td>{{ {'current':'現行','history':'過去','pending_approval':'承認待ち','rejected':'却下'}[h.state] }}</td><td>{{ STATUS[h.status] }}</td><td>{{ h.score if h.score is not none else '' }}</td><td>{{ h.source }} {{ h.grader or '' }}</td><td>{{ h.reason }}</td></tr>{% endfor %}</table>
+{% endblock %}

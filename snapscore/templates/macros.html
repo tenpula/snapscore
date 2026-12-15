@@ -1,0 +1,2 @@
+{% macro csrf() %}<input type="hidden" name="csrf" value="{{ session.csrf }}">{% endmacro %}
+{% macro tag(group) %}<span class="tag g-{{ group }}">{{ GROUPS.get(group, '解答なし' if group == 'missing' else group) }}</span>{% endmacro %}

@@ -1,0 +1,13 @@
+# runtime (all local; no service is contacted at run time)
+sympy>=1.13
+flask>=3.0
+pymupdf>=1.24
+reportlab>=4.0
+pillow>=10.0
+numpy>=1.26
+scipy>=1.11
+# optional: in-process local LLM for rule proposals
+llama-cpp-python>=0.3
+# tests
+pytest>=8
+# system packages: tesseract-ocr, tesseract-ocr-jpn (OCR), util-linux `unshare` (offline test)

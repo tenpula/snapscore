@@ -1,0 +1,18 @@
+{% extends "base.html" %}{% from "macros.html" import csrf %}{% block body %}
+<h1>設問と採点ルール</h1>
+{% for i in issues %}<div class="flash error">{{ i }}</div>{% endfor %}
+<form method="post" class="card">{{ csrf() }}
+<button name="action" value="propose">採点ルールを提案 (規則ベース)</button>
+<button name="action" value="propose" {% if not llm %}disabled title="ローカル LLM 未設定"{% endif %} onclick="this.form.engine.value='llm'">採点ルールを提案 (ローカル LLM)</button>
+<input type="hidden" name="engine" value="rule">
+<button name="action" value="confirm_all" class="secondary">問題のない設問をまとめて確認済みにする</button>
+<span class="muted">提案は承認されるまで採点に使われません。</span></form>
+<table><tr><th>設問</th><th>問題文</th><th>模範解答</th><th>配点</th><th>抽出結果</th><th>承認済みルール</th></tr>
+{% for it in items %}<tr><td><a href="{{ url_for('item', eid=E.id, iid=it.id) }}">{{ it.label }}</a></td>
+<td>{{ it.question_text|truncate(70) }}</td><td>{{ it.answer_text or '' }}</td><td class="num">{{ it.points if it.points is not none else '?' }}</td>
+<td>{% if it.confirmed %}<span class="tag g-auto">確認済み</span>{% else %}<span class="tag g-review">要確認</span>{% endif %}
+{% for x in it.issues %}<div class="muted">{{ x }}</div>{% endfor %}</td>
+<td>{% if it.rule %}<span class="tag g-human">{{ it.rule.rule.kind }}</span> v{{ it.rule.version }}{% else %}<span class="tag g-no_rule">未承認</span>{% endif %}
+ <a href="{{ url_for('bulk', eid=E.id, iid=it.id) }}">一括採点</a></td></tr>{% endfor %}</table>
+<form method="post" class="card" style="margin-top:14px">{{ csrf() }}<div class="row"><input type="text" name="label" placeholder="設問ラベル (例: 問9)"><div><button name="action" value="new" class="secondary">設問を手動追加</button></div></div></form>
+{% endblock %}

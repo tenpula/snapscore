@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% from "macros.html" import csrf %}{% block body %}
+<h1>{{ it.label }} の一括採点 <span class="muted">(認識済みの解答を、文字列が同一のグループごとに表示)</span></h1>
+<p>{{ it.question_text }} — 模範解答 <code>{{ it.answer_text }}</code> ({{ it.points }} 点)</p>
+<table><tr><th>解答</th><th>件数</th><th>現在の判定</th><th>一括採点</th></tr>
+{% for key, ids in groups.items() %}<tr><td><code>{{ key }}</code></td><td>{{ ids|length }}</td>
+<td>{% for c in cur[key] %}{% if c %}{{ STATUS[c.status] }}{% if c.score is not none %} ({{ c.score }}){% endif %}{% else %}未採点{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+<td>{% if not E.finalized %}<form method="post" class="row">{{ csrf() }}<input type="hidden" name="key" value="{{ key }}"><input type="number" step="any" min="0" max="{{ it.points }}" name="score" required placeholder="得点">
+<input type="text" name="comment" placeholder="コメント"><div><button>{{ ids|length }} 件に適用</button></div></form>{% endif %}</td></tr>{% endfor %}</table>{% endblock %}

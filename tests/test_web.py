@@ -1,0 +1,86 @@
+"""Web UI behaviour over HTTP (Flask test client)."""
+import re
+
+import pytest
+
+from snapscore.web import create_app
+from conftest import setup_exam, student_pdf
+
+
+def token(client, path="/"):
+    return re.search(r'name="csrf" value="(\w+)"', client.get(path).text).group(1)
+
+
+def login(client, user="teacher", pw="password123"):
+    t = token(client, "/login")
+    return client.post("/login", data={"username": user, "password": pw, "csrf": t})
+
+
+@pytest.fixture
+def env(app, user):
+    E = setup_exam(app, user)
+    E.ingest_sheet(student_pdf(E, "240001", {"1-1": "2/4", "6": "@proof", "7": "(4,3)"}), "a.pdf")
+    return app, E, create_app(app).test_client()
+
+
+def test_login_required_and_csrf(env):
+    app, E, c = env
+    assert c.get(f"/e/{E.id}").status_code == 302
+    assert c.get(f"/e/{E.id}/export.csv").status_code == 302
+    assert login(c, pw="wrong").status_code == 200        # stays on login page
+    assert login(c).status_code == 302
+    assert c.post(f"/e/{E.id}/action", data={"action": "regrade", "csrf": "forged"}).status_code == 400
+
+
+def test_no_access_to_other_exams(env):
+    app, E, c = env
+    app.create_user("grader2", "password999", "grader")
+    login(c, "grader2", "password999")
+    for path in [f"/e/{E.id}", f"/e/{E.id}/results", f"/e/{E.id}/export.csv", f"/e/{E.id}/backup.zip"]:
+        assert c.get(path).status_code == 404
+    crop = E.db.execute("SELECT crop_path FROM answers LIMIT 1").fetchone()[0]
+    assert c.get(f"/e/{E.id}/file/{crop}").status_code == 404
+
+
+def test_pages_render_without_external_resources(env):
+    app, E, c = env
+    login(c)
+    aid = E.queue("manual")[0]["answer_id"]
+    paths = ["/", f"/e/{E.id}", f"/e/{E.id}/items", f"/e/{E.id}/items/1-2", f"/e/{E.id}/sheets",
+             f"/e/{E.id}/results", f"/e/{E.id}/queue/manual", f"/e/{E.id}/a/{aid}", f"/e/{E.id}/bulk/7",
+             f"/e/{E.id}/audit", f"/e/{E.id}/register", "/users"]
+    for p in paths:
+        r = c.get(p)
+        assert r.status_code == 200, p
+        assert not re.search(r'(src|href)="(https?:)?//', r.text), p
+        assert "default-src 'self'" in r.headers["Content-Security-Policy"]
+        assert r.headers["Cache-Control"] == "no-store"
+    assert c.get(f"/e/{E.id}/file/../exam.db").status_code == 404
+    assert c.get(f"/e/{E.id}/file/files/x").status_code == 404
+    assert c.get(f"/e/{E.id}/sheet.pdf").data[:5] == b"%PDF-"
+
+
+def test_manual_grade_and_finalize_over_http(env):
+    app, E, c = env
+    login(c)
+    t = token(c, f"/e/{E.id}")
+    aid = E.queue("manual")[0]["answer_id"]
+    for q in E.queue("recognition"):  # (if any reading was uncertain, a person confirms it first)
+        c.post(f"/e/{E.id}/a/{q['answer_id']}", data={"action": "correct", "text": "(4,3)" if q["item_id"] == "7"
+                                                      else "2/4", "csrf": t})
+    r = c.post(f"/e/{E.id}/action", data={"action": "finalize", "csrf": t}, follow_redirects=True)
+    assert "確定できません" in r.text and "手動採点待ち" in r.text and not E.finalized
+    page = c.get(f"/e/{E.id}/a/{aid}").text
+    assert "手動採点が必要な理由" in page and "模範解答" in page and "/file/crops/" in page
+    r = c.post(f"/e/{E.id}/a/{aid}", data={"action": "grade", "score": "99", "csrf": t})
+    assert E.current_grade(aid)["status"] == "manual_pending"     # out of range refused
+    r = c.post(f"/e/{E.id}/a/{aid}", data={"action": "grade", "score": "8", "comment": "良い", "csrf": t})
+    g = E.current_grade(aid)
+    assert g["source"] == "human" and g["score"] == 8 and g["grader"] == "teacher"
+    assert "未確定" in c.get(f"/e/{E.id}/export.csv").data.decode("utf-8-sig")
+    r = c.post(f"/e/{E.id}/action", data={"action": "finalize", "csrf": t}, follow_redirects=True)
+    assert "成績を確定しました" in r.text and E.finalized
+    csv = c.get(f"/e/{E.id}/export.csv").data.decode("utf-8-sig")
+    assert "確定済み" in csv and "240001" in csv
+    r = c.post(f"/e/{E.id}/a/{aid}", data={"action": "grade", "score": "1", "csrf": t})
+    assert E.current_grade(aid)["score"] == 8                      # finalized grades are frozen

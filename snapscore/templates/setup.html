@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% from "macros.html" import csrf %}{% block body %}
+<h1>初期設定: 管理者ユーザーの作成</h1><div class="card"><form method="post">{{ csrf() }}
+<p>ユーザー名 <input type="text" name="username" required></p><p>パスワード (8文字以上) <input type="password" name="password" required></p>
+<button>作成</button></form></div>{% endblock %}

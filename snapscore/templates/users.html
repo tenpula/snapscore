@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% from "macros.html" import csrf %}{% block body %}
+<h1>ユーザー</h1><table><tr><th>ユーザー名</th><th>権限</th></tr>{% for u in users %}<tr><td>{{ u.username }}</td><td>{{ u.role }}</td></tr>{% endfor %}</table>
+<h2>追加</h2><div class="card"><form method="post">{{ csrf() }}<div class="row"><input type="text" name="username" placeholder="ユーザー名">
+<input type="password" name="password" placeholder="パスワード (8文字以上)"><select name="role"><option value="grader">採点者 (割り当てられた試験のみ)</option><option value="admin">管理者</option></select></div>
+<p><button>追加</button></p></form></div>{% endblock %}

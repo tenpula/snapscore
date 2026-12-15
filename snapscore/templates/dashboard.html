@@ -1,0 +1,29 @@
+{% extends "base.html" %}{% from "macros.html" import csrf, tag %}{% block body %}
+<h1>{{ E.title }} {% if E.finalized %}<span class="tag g-auto">成績確定済み</span>{% else %}<span class="tag">未確定</span>{% endif %}</h1>
+<div class="stats">
+{% for k, label in GROUPS.items() %}<a class="stat" style="text-decoration:none;color:inherit" href="{{ url_for('queue', eid=E.id, group=k) }}">{{ tag(k) }}<b>{{ res.counts[k] }}</b></a>{% endfor %}
+<div class="stat"><span class="tag g-missing">解答なし</span><b>{{ res.counts.missing }}</b></div>
+</div>
+<div class="row" style="margin-top:14px">
+<div class="card"><h2 style="margin-top:0">作業の流れ</h2><ol>
+<li><a href="{{ url_for('register', eid=E.id) }}">問題用紙・模範解答を登録</a></li>
+<li><a href="{{ url_for('items', eid=E.id) }}">設問を確認し、採点ルールを提案・承認</a></li>
+<li><a href="{{ url_for('sheet_pdf', eid=E.id) }}">解答用紙 (PDF) を印刷</a></li>
+<li><a href="{{ url_for('sheets_view', eid=E.id) }}">スキャンした解答用紙を一括登録</a></li>
+<li><a href="{{ url_for('queue', eid=E.id, group='recognition') }}">認識結果を確認</a> / <a href="{{ url_for('queue', eid=E.id, group='review') }}">要確認を判定</a> / <a href="{{ url_for('queue', eid=E.id, group='manual') }}">手動採点</a></li>
+<li><a href="{{ url_for('results', eid=E.id) }}">結果を確認して確定・出力</a></li></ol></div>
+<div class="card"><h2 style="margin-top:0">確定前に解消が必要な項目</h2>
+{% if blockers %}<ul>{% for b in blockers %}<li>{{ b }}</li>{% endfor %}</ul>{% else %}<p>ありません。成績を確定できます。</p>{% endif %}
+{% if att.missing_pages %}<p>ページ欠落:</p><ul>{% for m in att.missing_pages %}<li>{{ m.student_id }}: {{ m.pages|join(', ') }} ページ</li>{% endfor %}</ul>{% endif %}
+<form method="post" action="{{ url_for('action', eid=E.id) }}">{{ csrf() }}
+{% if E.finalized %}<input type="text" name="reason" placeholder="確定解除の理由"><button name="action" value="unfinalize" class="secondary">確定を解除</button>
+{% else %}<button name="action" value="finalize" {% if blockers %}disabled{% endif %}>成績を確定</button>
+<button name="action" value="regrade" class="secondary">承認済みルールで再採点</button>{% endif %}</form>
+<p><a class="btn secondary" href="{{ url_for('export', eid=E.id, fmt='csv') }}">CSV 出力</a> <a class="btn secondary" href="{{ url_for('export', eid=E.id, fmt='json') }}">JSON 出力</a>
+<span class="muted">{{ '確定済み成績' if E.finalized else '未確定 (暫定) として出力されます' }}</span></p></div></div>
+<div class="card"><h2 style="margin-top:0">データ管理</h2>
+<a class="btn secondary" href="{{ url_for('backup', eid=E.id) }}">バックアップ (ZIP) を取得</a>
+<form class="inline" method="post" action="{{ url_for('action', eid=E.id) }}">{{ csrf() }}<input type="text" name="username" placeholder="ユーザー名" style="width:160px"> <button name="action" value="member" class="secondary">採点者を追加</button></form>
+<form method="post" action="{{ url_for('action', eid=E.id) }}" style="margin-top:10px">{{ csrf() }}
+<span class="muted">試験の全データ (原本・画像・採点結果) を削除: 試験名を入力</span> <input type="text" name="confirm_title" style="width:220px"> <button name="action" value="delete" class="danger">削除</button></form></div>
+{% endblock %}

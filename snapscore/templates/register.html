@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% from "macros.html" import csrf %}{% block body %}
+<h1>問題用紙・模範解答の登録</h1>
+<form method="post" enctype="multipart/form-data">{{ csrf() }}<div class="row">
+<div class="card"><h2>問題用紙</h2><p>ファイル (PDF / 画像 / テキスト) <input type="file" name="paper_file"></p><p>またはテキスト</p><textarea name="paper_text" rows="14" placeholder="問1 ... [5点]&#10;(1) ..."></textarea></div>
+<div class="card"><h2>模範解答</h2><p>ファイル (PDF / 画像 / テキスト) <input type="file" name="key_file"></p><p>またはテキスト</p><textarea name="key_text" rows="14" placeholder="問1&#10;(1) 1/2"></textarea></div>
+</div><button>登録して設問を抽出</button></form>
+<p class="muted">抽出は規則ベースで行い、不明確な箇所は「要確認」として表示されます。推測で確定することはありません。</p>{% endblock %}

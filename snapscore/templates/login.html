@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% from "macros.html" import csrf %}{% block body %}
+<h1>ログイン</h1><div class="card" style="max-width:420px"><form method="post">{{ csrf() }}
+<p>ユーザー名 <input type="text" name="username" autofocus></p><p>パスワード <input type="password" name="password"></p>
+<button>ログイン</button></form></div>{% endblock %}

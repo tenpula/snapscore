@@ -22,17 +22,18 @@ import tempfile
 from html.parser import HTMLParser
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 from scipy import ndimage
 
 from .engine import R_BLANK, R_OK, R_UNCERTAIN, R_UNREADABLE
 from .mathexpr import MathParseError, parse
 
 BLANK_PIXELS = 30        # fewer dark pixels than this: nothing written
-FAINT_PIXELS = 30        # light-grey pixels above this with no dark ink: faint marks
+FAINT_PIXELS = 15        # light-grey pixels above this with no dark ink: faint marks
 CONF_OK = 85.0           # every character must reach this to be accepted
 CONF_UNREADABLE = 30.0
-MIN_MARGIN = 25.0         # top choice must beat any different character by this much
+VOTES_REQUIRED = 6        # of 6 distorted variants must give the same character
+MIN_MARGIN = 30.0         # top choice must beat any different character by this much
 MAX_GLYPHS = 60
 MATH_CHARS = set("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+-*/^()=.,[]|")
 # letters whose upper and lower case differ (almost) only in size
@@ -119,7 +120,7 @@ class _HocrChoices(HTMLParser):
 
 
 def _same(a: str, b: str) -> bool:
-    return a == b or (a.lower() == b.lower() and a in CASE_BY_SIZE)
+    return a == b or (a.lower() == b.lower() and a in CASE_BY_SIZE and b in CASE_BY_SIZE)
 
 
 def _classify_glyphs(images: list[Image.Image]):
@@ -174,11 +175,12 @@ def segment(img: Image.Image):
             m = glyphs[-1]
             overlap = min(m[1], c[1]) - max(m[0], c[0])
             if overlap > 0.4 * min(m[1] - m[0], c[1] - c[0]):
+                m[5].append(tuple(c[:4]))
                 m[0], m[1] = min(m[0], c[0]), max(m[1], c[1])
                 m[2], m[3] = min(m[2], c[2]), max(m[3], c[3])
                 m[4] += c[4]
                 continue
-        glyphs.append(c)
+        glyphs.append(c + [[tuple(c[:4])]])
     if not glyphs:
         return a, lab, [], 0.0, 0.0
     hmax = max(g[3] - g[2] for g in glyphs)
@@ -189,7 +191,7 @@ def segment(img: Image.Image):
     for g in glyphs:
         gh = g[3] - g[2]
         sup = g[3] < base - 0.45 * h and 0.25 * h < gh < 0.85 * h
-        out.append({"x0": g[0], "x1": g[1], "y0": g[2], "y1": g[3], "ids": g[4], "sup": bool(sup)})
+        out.append({"x0": g[0], "x1": g[1], "y0": g[2], "y1": g[3], "ids": g[4], "sup": bool(sup), "bars": g[5]})
     return a, lab, out, h, base
 
 
@@ -214,7 +216,17 @@ def _punctuation(g, h, base):
     Returns None whenever the shape is not clearly one of the marks below.
     """
     gh, gw = g["y1"] - g["y0"], g["x1"] - g["x0"]
-    if g["sup"] or len(g["ids"]) != 1 or gw == 0:
+    if g["sup"] or gw == 0:
+        return None
+    if len(g["ids"]) == 2 and "bars" in g:
+        (a0, a1, b0, b1), (c0, c1, d0, d1) = g["bars"]  # (x0, x1, y0, y1) of each part
+        flat = all((x1 - x0) > 2.5 * (y1 - y0) and (y1 - y0) < 0.2 * h for x0, x1, y0, y1 in g["bars"])
+        similar = abs((a1 - a0) - (c1 - c0)) < 0.3 * max(a1 - a0, c1 - c0)
+        stacked = min(b1, d1) <= max(b0, d0) and abs((g["y0"] + g["y1"]) / 2 - (base - 0.45 * h)) < 0.2 * h
+        if flat and similar and stacked and gh < 0.6 * h:
+            return "="
+        return None
+    if len(g["ids"]) != 1:
         return None
     aspect = gh / gw
     if gh < 0.22 * h and 0.7 <= aspect <= 1.35:
@@ -229,13 +241,57 @@ def _punctuation(g, h, base):
     return None
 
 
+def _variants(im: Image.Image) -> list[Image.Image]:
+    """Fixed, mild distortions used to test whether a reading is stable.
+
+    Stretching changes aspect ratio, which is what separates 0 from O, so
+    stretched variants are compared modulo 0/O/o.
+    """
+    return [im,
+            im.rotate(-4, resample=Image.BICUBIC, fillcolor=255, expand=True),
+            im.rotate(4, resample=Image.BICUBIC, fillcolor=255, expand=True),
+            im.filter(ImageFilter.MinFilter(3)),
+            # stretched variants: compared modulo 0/O/o (see _agree)
+            im.resize((max(1, int(im.width * 1.25)), im.height), Image.LANCZOS),
+            im.resize((max(1, int(im.width * 0.8)), im.height), Image.LANCZOS)]
+
+
+STRETCHED = (4, 5)
+ROUND = set("0Oo")
+
+
+def _agree(variant: int, t: str, text: str) -> bool:
+    if len(t) != len(text):
+        return False
+    for x, y in zip(t, text):
+        if _same(x, y) or (variant in STRETCHED and x in ROUND and y in ROUND):
+            continue
+        return False
+    return True
+
+
 def _recognize_math(img: Image.Image):
     a, lab, glyphs, h, base = segment(img)
     if not glyphs:
         return "", 0.0, "文字を検出できない"
     if len(glyphs) > MAX_GLYPHS:
         return "", 0.0, "文字数が多すぎる"
-    results = _classify_glyphs([_glyph_image(a, lab, g, h, base) for g in glyphs])
+    base_imgs = [_glyph_image(a, lab, g, h, base) for g in glyphs]
+    batch = []
+    for im in base_imgs:
+        batch += _variants(im)
+    flat = _classify_glyphs(batch)
+    nv = len(flat) // len(glyphs)
+    results = []
+    for k in range(len(glyphs)):
+        votes = flat[k * nv:(k + 1) * nv]
+        text, conf, margin = votes[0]
+        agree = sum(1 for v, (t, _, _) in enumerate(votes) if _agree(v, t, text))
+        if agree < VOTES_REQUIRED:
+            margin = min(margin, 0.0)  # the reading flips under tiny distortions: ambiguous
+        else:  # stable, but the runner-up must also stay clearly behind on average
+            margin = min(margin, sum(m for _, _, m in votes) / len(votes))
+        results.append((text, conf, margin))
     # reference height for deciding letter case: digits / unambiguous capitals
     refs = [g["y1"] - g["y0"] for g, (t, _, _) in zip(glyphs, results)
             if len(t) == 1 and not g["sup"] and (t.isdigit() or (t.isupper() and t not in CASE_BY_SIZE))]
@@ -256,7 +312,13 @@ def _recognize_math(img: Image.Image):
                 notes.append(f"{i} 文字目の大文字/小文字を判定できない")
             else:
                 gh = (g["y1"] - g["y0"]) * (1 if not g["sup"] else 0.6)
-                text = text.lower() if gh < 0.8 * ref else text.upper()
+                if gh < 0.75 * ref:
+                    text = text.lower()
+                elif gh > 0.9 * ref:
+                    text = text.upper()
+                else:
+                    conf = min(conf, CONF_OK - 1)
+                    notes.append(f"{i} 文字目の大文字/小文字を判定できない")
         if not all(c in MATH_CHARS for c in text):
             notes.append("数式に使えない文字を含む")
             conf = min(conf, CONF_OK - 1)
@@ -283,7 +345,7 @@ def recognize(crop: Image.Image, kind: str | None) -> dict:
     """Return {status, text, confidence, ink, engine[, note]}."""
     a = np.asarray(crop.convert("L"), dtype=np.float32)
     dark = int(ndimage.binary_opening(a < 140, structure=np.ones((2, 2))).sum())
-    light = int(ndimage.binary_opening(a < 200, structure=np.ones((2, 2))).sum())
+    light = int(ndimage.binary_opening(a < 225, structure=np.ones((2, 2))).sum())
     res = {"ink": dark, "engine": ENGINE, "text": "", "confidence": None}
     if dark < BLANK_PIXELS:
         if light - dark >= FAINT_PIXELS:

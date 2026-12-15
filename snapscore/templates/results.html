@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% from "macros.html" import tag %}{% block body %}
+<h1>採点結果 {% if E.finalized %}<span class="tag g-auto">確定済み</span>{% else %}<span class="tag">未確定</span>{% endif %}</h1>
+<p class="muted">未採点・確認待ちの設問は 0 点として扱わず、合計は全設問の評価が完了するまで表示しません。</p>
+<div style="overflow:auto"><table><tr><th>学籍番号</th>{% for it in res['items'] %}<th>{{ it.label }}<div class="muted">{{ it.points }}点</div></th>{% endfor %}<th style="white-space:nowrap">合計</th><th style="white-space:nowrap">確定分小計</th></tr>
+{% for row in res.rows %}<tr><td>{{ row.student.id }}</td>{% for it in res['items'] %}{% set c = row.cells[it.id] %}
+<td>{% if c.answer_id %}<a href="{{ url_for('answer', eid=E.id, aid=c.answer_id) }}" style="text-decoration:none">{% endif %}
+{% if c.score is not none %}<b>{{ c.score|round(2) }}</b> {% endif %}{{ tag(c.group) }}{% if c.answer_id %}</a>{% endif %}</td>{% endfor %}
+<td class="num" style="white-space:nowrap">{{ row.total if row.total is not none else '—' }}</td><td class="num" style="white-space:nowrap">{{ row.decided_sum }}{% if row.pending %} <span class="muted">(未確定 {{ row.pending }})</span>{% endif %}</td></tr>{% endfor %}</table></div>{% endblock %}

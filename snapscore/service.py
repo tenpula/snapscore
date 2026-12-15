@@ -581,13 +581,17 @@ class Exam:
         sheet_issues = []
         prev = None  # (student_id, page_no) of the previous page in this file
         for idx, img in enumerate(images):
-            scan = sheets.scan_page(img, lay)
             existing = self.db.execute("SELECT id FROM pages WHERE sheet_id=? AND page_index=?",
                                        (sheet_id, idx)).fetchone()
             if existing:  # already processed (job re-run after a crash)
                 pg = self.db.execute("SELECT * FROM pages WHERE id=?", (existing["id"],)).fetchone()
+                if pg["status"] == "ok":  # finish answers the crash may have cut short (idempotent)
+                    from PIL import Image
+                    self._extract_answers(pg["id"], Image.open(self.file_path(pg["image_path"])),
+                                          pg["page_no"], pg["student_id"], lay)
                 prev = (pg["student_id"], pg["page_no"])
                 continue
+            scan = sheets.scan_page(img, lay)
             issues = list(scan.issues)
             student = scan.student_id
             if scan.ok and scan.id_state == "blank":
@@ -627,6 +631,8 @@ class Exam:
         for iid, box in lay["boxes"].items():
             if box["page"] != page_no:
                 continue
+            if self.db.execute("SELECT 1 FROM answers WHERE student_id=? AND item_id=?", (student, iid)).fetchone():
+                continue  # already extracted (or a duplicate page): never registered twice
             crop = sheets.crop_box(aligned, box)
             rel = self._store_file("crops", sheets.png_bytes(crop), ".png")
             r = ocr.recognize(crop, kinds.get(iid))
@@ -977,20 +983,23 @@ class Exam:
     # measurements -----------------------------------------------------------------
     def metrics(self):
         """Counts that make claims about automation measurable (no estimates)."""
-        ans = self.db.execute("SELECT COUNT(*) n, SUM(recog_status='recognized') ok, SUM(recog_status='blank') blank, "
-                              "SUM(recog_status IN ('uncertain','unreadable') OR corrected_by IS NOT NULL) needs, "
-                              "SUM(corrected_by IS NOT NULL) corrected, "
-                              "SUM(corrected_by IS NOT NULL AND ocr_text LIKE '%\"status\": \"recognized\"%' "
-                              "AND json_extract(ocr_text,'$.text') != text) ocr_wrong FROM answers").fetchone()
+        ans = self.db.execute(
+            "SELECT COUNT(*) n, SUM(json_extract(ocr_text,'$.status')='recognized') ok, "
+            "SUM(json_extract(ocr_text,'$.status')='blank') blank, "
+            "SUM(json_extract(ocr_text,'$.status') IN ('uncertain','unreadable')) routed, "
+            "SUM(corrected_by IS NOT NULL) corrected, "
+            "SUM(corrected_by IS NOT NULL AND json_extract(ocr_text,'$.status')='recognized' "
+            "AND json_extract(ocr_text,'$.text') != text) ocr_wrong FROM answers").fetchone()
         g = self.db.execute("SELECT COUNT(*) n, SUM(source='auto' AND status IN ('correct','incorrect','partial',"
                             "'no_answer')) auto, SUM(source='human') human, "
                             "SUM(source='human' AND answer_id IN (SELECT answer_id FROM grades WHERE source='auto' "
                             "AND state='history' AND status IN ('correct','incorrect','partial'))) overridden "
                             "FROM grades WHERE state='current'").fetchone()
         n = g["n"] or 0
-        return {"answers": ans["n"], "recognized_automatically": ans["ok"], "blank": ans["blank"],
-                "recognition_corrected_by_human": ans["corrected"],
-                "recognized_but_corrected": ans["ocr_wrong"],
+        return {"answers": ans["n"], "recognized_automatically": ans["ok"], "blank_detected": ans["blank"],
+                "recognition_routed_to_human": ans["routed"],
+                "recognition_confirmed_or_corrected_by_human": ans["corrected"],
+                "auto_recognized_but_human_changed": ans["ocr_wrong"],
                 "grades": n, "auto_determined": g["auto"], "human_graded": g["human"],
                 "auto_rate": round((g["auto"] or 0) / n, 4) if n else None,
                 "human_overrode_auto": g["overridden"]}

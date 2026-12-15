@@ -17,7 +17,7 @@ from . import ENGINE_VERSION
 from .mathexpr import (Converted, MathParseError, has_radical_in_denominator,
                        integer_fractions_reduced, is_decimal_literal, normalize,
                        parse, significant_figures, to_sympy)
-from .units import Unit, UnitError, parse_unit
+from .units import UnitError, parse_unit
 
 # Grade statuses
 CORRECT = "correct"

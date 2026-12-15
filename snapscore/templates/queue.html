@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% from "macros.html" import tag %}{% block body %}
+<h1>{{ tag(group) }} {{ q|length }} 件</h1>
+<form method="get" class="card row"><select name="item"><option value="">全設問 (設問単位で連続処理)</option>{% for it in items %}<option value="{{ it.id }}" {% if request.args.get('item') == it.id %}selected{% endif %}>{{ it.label }}</option>{% endfor %}</select>
+<input type="text" name="student" placeholder="学籍番号 (学生単位で連続処理)" value="{{ request.args.get('student','') }}"><div><button>絞り込み</button></div></form>
+{% if q %}<p><a class="btn" href="{{ url_for('answer', eid=E.id, aid=q[0].answer_id, next_group=group, item=request.args.get('item',''), student=request.args.get('student','')) }}">先頭から連続して処理する</a></p>{% endif %}
+<table><tr><th>学籍番号</th><th>設問</th><th></th></tr>{% for x in q %}<tr><td>{{ x.student_id }}</td><td>{{ x.label }}</td>
+<td><a href="{{ url_for('answer', eid=E.id, aid=x.answer_id) }}">開く</a></td></tr>{% endfor %}</table>{% endblock %}
