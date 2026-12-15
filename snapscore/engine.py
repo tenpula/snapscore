@@ -629,3 +629,30 @@ def grade(rule: dict, answer_text: str | None, recognition: str = R_OK) -> dict:
     if verdict == NOT_EQUAL:
         return _result(INCORRECT, 0, final_detail, checks, answer_text)
     return _result(REVIEW, None, final_detail or "判定を確定できない", checks, answer_text)
+
+
+MAX_READINGS = 8
+
+
+def grade_readings(rule: dict, answer_text: str | None, recognition: str = R_OK, other_readings=()) -> dict:
+    """Grade an answer whose recognition left a few explicit alternatives (e.g. x / X decided only by
+    size). The alternatives are what the student may have written, never derived from the answer key.
+    If every reading gets the same result, that result stands; otherwise a person must confirm what
+    was written. Pure and deterministic like grade()."""
+    res = grade(rule, answer_text, recognition)
+    others = [t for t in (other_readings or []) if t != answer_text]
+    if recognition != R_OK or not others:
+        return res
+    if len(others) > MAX_READINGS:
+        return _result(RECOGNITION, None, "読み取りの候補が多すぎるため、解答の確認が必要",
+                       [{"check": "recognition", "result": "ambiguous", "readings": len(others) + 1}], answer_text)
+    outcomes = [{"reading": answer_text, "status": res["status"], "score": res["score"]}]
+    for t in others:
+        r = grade(rule, t, recognition)
+        outcomes.append({"reading": t, "status": r["status"], "score": r["score"]})
+    if any((o["status"], o["score"]) != (res["status"], res["score"]) for o in outcomes):
+        return _result(RECOGNITION, None, "読み取りの候補 (大文字/小文字など) によって採点結果が変わるため、解答の確認が必要",
+                       [{"check": "recognition", "result": "ambiguous", "outcomes": outcomes}], answer_text)
+    res["checks"].append({"check": "recognition", "result": "alternatives give the same result",
+                          "readings": [o["reading"] for o in outcomes]})
+    return res

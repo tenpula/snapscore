@@ -78,6 +78,15 @@ def extract_text(data: bytes, filename: str) -> str:
 
 # ---------------------------------------------------------------- application
 
+def _readings(a) -> list:
+    """Alternative readings recorded by recognition, valid only while the text is the machine's own
+    reading (a person's confirmation or correction replaces them)."""
+    if a["corrected_by"] or a["recog_status"] != R_OK:
+        return []
+    o = jload(a["ocr_text"], {})
+    return list(o.get("alternatives") or []) if o.get("text") == a["text"] else []
+
+
 class App:
     def __init__(self, data_dir, llm_runtime=None):
         self.root = DataRoot(data_dir)
@@ -466,7 +475,7 @@ class Exam:
         if errs:
             raise ValueError("; ".join(errs))
         answers = self.db.execute("SELECT * FROM answers WHERE item_id=?", (item_id,)).fetchall()
-        tasks = [(a["id"], new_rule, a["text"], a["recog_status"]) for a in answers]
+        tasks = [(a["id"], new_rule, a["text"], a["recog_status"], _readings(a)) for a in answers]
         results = gradeproc.grade_many(tasks)
         changes = []
         for a in answers:
@@ -704,7 +713,7 @@ class Exam:
         q = "SELECT * FROM answers"
         answers = [a for a in self.db.execute(q).fetchall()
                    if (not item_ids or a["item_id"] in item_ids) and (not answer_ids or a["id"] in answer_ids)]
-        tasks = [(a["id"], rules[a["item_id"]]["rule"], a["text"], a["recog_status"])
+        tasks = [(a["id"], rules[a["item_id"]]["rule"], a["text"], a["recog_status"], _readings(a))
                  for a in answers if a["item_id"] in rules]
         results = gradeproc.grade_many(tasks)
         changed = conflicts = 0
@@ -996,13 +1005,36 @@ class Exam:
                             "AND state='history' AND status IN ('correct','incorrect','partial'))) overridden "
                             "FROM grades WHERE state='current'").fetchone()
         n = g["n"] or 0
+        # human work, measured from the timestamps of what graders actually did. Events of one user
+        # less than 0.5 s apart are one operation (a bulk grade); gaps over 10 min count as breaks.
+        events = sorted([(r[0], r[1]) for r in self.db.execute(
+            "SELECT grader, created_at FROM grades WHERE source='human' AND state IN ('current','history')")] +
+            [(r[0], r[1]) for r in self.db.execute(
+                "SELECT corrected_by, corrected_at FROM answers WHERE corrected_by IS NOT NULL")])
+        ops, active, last = 0, 0.0, {}
+        for user, ts in events:
+            prev = last.get(user)
+            if prev is None or ts - prev >= 0.5:
+                ops += 1
+                if prev is not None and ts - prev < 600:
+                    active += ts - prev
+            last[user] = ts
+        untouched = self.db.execute(
+            "SELECT COUNT(*) FROM answers a WHERE a.corrected_by IS NULL AND NOT EXISTS (SELECT 1 FROM grades g "
+            "WHERE g.answer_id=a.id AND g.source='human')").fetchone()[0]
+        ok, auto = ans["ok"] or 0, g["auto"] or 0
         return {"answers": ans["n"], "recognized_automatically": ans["ok"], "blank_detected": ans["blank"],
                 "recognition_routed_to_human": ans["routed"],
                 "recognition_confirmed_or_corrected_by_human": ans["corrected"],
                 "auto_recognized_but_human_changed": ans["ocr_wrong"],
                 "grades": n, "auto_determined": g["auto"], "human_graded": g["human"],
                 "auto_rate": round((g["auto"] or 0) / n, 4) if n else None,
-                "human_overrode_auto": g["overridden"]}
+                "human_overrode_auto": g["overridden"],
+                "recognition_human_correction_rate": round((ans["ocr_wrong"] or 0) / ok, 4) if ok else None,
+                "grading_human_correction_rate": round((g["overridden"] or 0) / auto, 4) if auto else None,
+                "answers_without_human_action": untouched,
+                "human_operations": ops, "human_active_seconds": round(active, 1),
+                "human_seconds_per_operation": round(active / (ops - 1), 1) if ops > 1 else None}
 
     def audit(self, limit=200):
         return [dict(r) for r in self.db.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))]

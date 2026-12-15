@@ -11,8 +11,8 @@ import random
 import re
 
 import numpy as np
-
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from scipy import ndimage
 
 from .sheets import ID_COL, ID_ROW, ID_X0, ID_Y0, pdf_to_images
 
@@ -73,7 +73,7 @@ def _font(size, jp=False, rng=None):
 
 
 def fill_page(page: Image.Image, layout: dict, page_no: int, student_id: str | None,
-              answers: dict, rng: random.Random, ambiguous_bubble=False) -> Image.Image:
+              answers: dict, rng: random.Random, ambiguous_bubble=False, style="print") -> Image.Image:
     img = page.convert("L").copy()
     d = ImageDraw.Draw(img)
     s = img.width / 210.0
@@ -113,9 +113,53 @@ def fill_page(page: Image.Image, layout: dict, page_no: int, student_id: str | N
             jp = any(ord(c) > 0x2E80 for c in text)
             size = int(rng.uniform(5.5, 6.5) * s)
             path = JP_FONT if jp else rng.choice(FONTS)
-            draw_math(d, x, y, text, ImageFont.truetype(path, size),
-                      ImageFont.truetype(path, int(size * 0.62)), rng.randint(10, 50))
+            if style == "hand" and not jp:
+                draw_hand(img, x, y, text, path, size, rng)
+            else:
+                draw_math(d, x, y, text, ImageFont.truetype(path, size),
+                          ImageFont.truetype(path, int(size * 0.62)), rng.randint(10, 50))
     return img
+
+
+def draw_hand(img: Image.Image, x, y, text, path, size, rng: random.Random):
+    """Handwriting-like rendering (simulated, not real handwriting): every character gets its own
+    size, tilt and baseline; the whole answer is slanted, elastically deformed and drawn with a
+    varying pen width."""
+    pw, ph = int(size * (len(text) + 4)), int(size * 2.4)
+    patch = Image.new("L", (pw, ph), 255)
+    pd = ImageDraw.Draw(patch)
+    cx, top = size * 0.5, size * 0.6
+    for m in re.finditer(r"\^(\([^)]*\)|[0-9a-z])|([^^])", text):
+        sup = m.group(1) is not None
+        for ch in (m.group(1).strip("()") if sup else m.group(2)):
+            fs = int(size * (0.62 if sup else 1.0) * rng.uniform(0.85, 1.15))
+            font = ImageFont.truetype(path, fs)
+            g = Image.new("L", (fs * 2, fs * 2), 255)
+            ImageDraw.Draw(g).text((fs * 0.4, fs * 0.3), ch, font=font, fill=0)
+            g = g.rotate(rng.uniform(-8, 8), resample=Image.BICUBIC, fillcolor=255)
+            dy = rng.uniform(-0.08, 0.08) * size - (0.22 * size if sup else 0)
+            patch.paste(ImageChops.darker(patch.crop((int(cx - fs * 0.4), int(top + dy - fs * 0.3),
+                                                      int(cx + fs * 1.6), int(top + dy + fs * 1.7))), g),
+                        (int(cx - fs * 0.4), int(top + dy - fs * 0.3)))
+            cx += pd.textlength(ch, font=font) * rng.uniform(0.95, 1.25) + 1
+    shear = rng.uniform(-0.25, 0.1)
+    patch = patch.transform(patch.size, Image.AFFINE, (1, shear, -shear * ph / 2, 0, 1, 0),
+                            resample=Image.BICUBIC, fillcolor=255)
+    a = np.asarray(patch, dtype=np.float32)
+    r = np.random.default_rng(rng.randint(0, 2**31))
+    alpha, sigma = size * 0.045, size * 0.35  # displacement (std, px) and smoothness of the field
+    dx, dy = (ndimage.gaussian_filter(r.uniform(-1, 1, a.shape), sigma) for _ in range(2))
+    dx, dy = dx / (dx.std() + 1e-9) * alpha, dy / (dy.std() + 1e-9) * alpha
+    yy, xx = np.mgrid[0:a.shape[0], 0:a.shape[1]]
+    a = ndimage.map_coordinates(a, [yy + dy, xx + dx], order=1, mode="nearest")
+    patch = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+    if rng.random() < 0.5:  # thicker pen
+        patch = patch.filter(ImageFilter.MinFilter(3))
+    ink = rng.randint(10, 60)
+    patch = patch.point(lambda v: 255 - (255 - v) * (255 - ink) // 255)
+    box = (int(x - size * 0.5), int(y - size * 0.6))
+    region = img.crop((box[0], box[1], box[0] + pw, box[1] + ph))
+    img.paste(ImageChops.darker(region, patch), box)
 
 
 def draw_math(d, x, y, text, font, small, fill):
@@ -148,7 +192,8 @@ def scanify(img: Image.Image, rng: random.Random, angle=None, quality="normal") 
 
 
 def make_student_pdf(template_pdf: bytes, layout: dict, student_id: str | None, answers: dict,
-                     seed: int, quality="normal", drop_pages=(), ambiguous_bubble=False) -> bytes:
+                     seed: int, quality="normal", drop_pages=(), ambiguous_bubble=False,
+                     style="print") -> bytes:
     """A scanned, filled answer sheet as a multi-page PDF of images."""
     rng = random.Random(seed)
     pages = pdf_to_images(template_pdf, dpi=200)
@@ -156,7 +201,7 @@ def make_student_pdf(template_pdf: bytes, layout: dict, student_id: str | None, 
     for i, page in enumerate(pages, start=1):
         if i in drop_pages:
             continue
-        filled = fill_page(page, layout, i, student_id, answers, rng, ambiguous_bubble)
+        filled = fill_page(page, layout, i, student_id, answers, rng, ambiguous_bubble, style)
         scans.append(scanify(filled, rng, quality=quality).convert("RGB"))
     buf = io.BytesIO()
     scans[0].save(buf, format="PDF", save_all=True, append_images=scans[1:], resolution=200)

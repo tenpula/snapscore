@@ -181,10 +181,15 @@ def test_A25_evidence_traceable(graded):
 
 def test_B06_bulk_and_sequential(graded):
     E = graded
+    before = E.metrics()
     groups = E.answer_groups("7")
     key = next(iter(groups))
     n = E.bulk_grade("7", key, 5)
     assert n == len(groups[key])
+    after = E.metrics()
+    # one bulk operation is measured as one human operation, however many answers it decided
+    assert after["human_operations"] == before["human_operations"] + 1
+    assert after["answers_without_human_action"] == before["answers_without_human_action"] - n
     q_item = E.queue("manual", item_id="8")
     assert all(x["item_id"] == "8" for x in q_item)
     q_student = E.queue("manual", student_id="240001")

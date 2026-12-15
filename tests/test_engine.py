@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from snapscore.engine import (CORRECT, INCORRECT, MANUAL, NO_ANSWER, PARTIAL, RECOGNITION, REVIEW,
+from snapscore.engine import (grade_readings, CORRECT, INCORRECT, MANUAL, NO_ANSWER, PARTIAL, RECOGNITION, REVIEW,
                               grade, validate_rule)
 
 
@@ -133,3 +133,16 @@ def test_complex_input_is_bounded(payload):
     r = g({"kind": "expression", "answer": "x"}, payload)
     assert time.time() - t < 10
     assert r["status"] in (REVIEW, INCORRECT)
+
+
+def test_ambiguous_reading_routes_only_when_it_matters():
+    """A recognized letter whose case is uncertain (x / X) must not decide the score by guesswork."""
+    rule = {"kind": "expression", "answer": "3x^2", "points": 5}
+    r = grade_readings(rule, "3x^2", "recognized", ["3X^2"])
+    assert r["status"] == RECOGNITION and r["score"] is None
+    assert {o["reading"] for o in r["checks"][0]["outcomes"]} == {"3x^2", "3X^2"}
+    # both readings are wrong: the result does not depend on the ambiguity
+    r = grade_readings(rule, "x^3", "recognized", ["X^3"])
+    assert r["status"] == INCORRECT and r["score"] == 0
+    # without alternatives it is plain grade()
+    assert grade_readings(rule, "3x^2", "recognized")["status"] == CORRECT

@@ -9,7 +9,7 @@ from __future__ import annotations
 import multiprocessing as mp
 import signal
 
-from .engine import ERROR, REVIEW, grade
+from .engine import ERROR, REVIEW, grade_readings
 
 PER_ANSWER_SECONDS = 5
 
@@ -24,10 +24,10 @@ def _alarm(_sig, _frm):
 
 def _worker(conn, tasks, per_answer):
     signal.signal(signal.SIGALRM, _alarm)
-    for key, rule, text, recog in tasks:
+    for key, rule, text, recog, *rest in tasks:
         try:
             signal.alarm(per_answer)
-            res = grade(rule, text, recog)
+            res = grade_readings(rule, text, recog, rest[0] if rest else ())
             signal.alarm(0)
         except _Timeout:
             res = {"status": REVIEW, "score": None, "reason": "判定が時間内に終わらない (複雑すぎる式)",
@@ -42,7 +42,7 @@ def _worker(conn, tasks, per_answer):
 
 
 def grade_many(tasks: list[tuple], per_answer: int = PER_ANSWER_SECONDS) -> dict:
-    """tasks: [(key, rule, text, recog_status)] -> {key: result}"""
+    """tasks: [(key, rule, text, recog_status[, other_readings])] -> {key: result}"""
     if not tasks:
         return {}
     ctx = mp.get_context("fork")
@@ -66,7 +66,7 @@ def grade_many(tasks: list[tuple], per_answer: int = PER_ANSWER_SECONDS) -> dict
         if proc.is_alive():
             proc.kill()
         proc.join(5)
-    for key, _rule, text, _ in tasks:
+    for key, _rule, text, *_ in tasks:
         if key not in results:
             results[key] = {"status": ERROR, "score": None, "reason": "処理エラー: 採点プロセスが異常終了",
                             "checks": [], "answer": text}

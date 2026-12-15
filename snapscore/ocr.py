@@ -14,6 +14,8 @@ makes the whole answer "uncertain".
 """
 from __future__ import annotations
 
+import itertools
+
 import os
 import re
 import shutil
@@ -29,7 +31,8 @@ from .engine import R_BLANK, R_OK, R_UNCERTAIN, R_UNREADABLE
 from .mathexpr import MathParseError, parse
 
 BLANK_PIXELS = 30        # fewer dark pixels than this: nothing written
-FAINT_PIXELS = 15        # light-grey pixels above this with no dark ink: faint marks
+FAINT_PIXELS = 20  # measured: blank boxes 0, faint strokes 79-105 (uncovered by writing: <= 12)
+FAINT_DELTA = 14  # grey levels below the paper that count as a (faint) mark
 CONF_OK = 85.0           # every character must reach this to be accepted
 CONF_UNREADABLE = 30.0
 VOTES_REQUIRED = 6        # of 6 distorted variants must give the same character
@@ -38,6 +41,8 @@ MAX_GLYPHS = 60
 MATH_CHARS = set("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+-*/^()=.,[]|")
 # letters whose upper and lower case differ (almost) only in size
 CASE_BY_SIZE = set("cosuvwxzCOSUVWXZ")
+CASE_LOWER_SURE, CASE_UPPER_SURE = 0.75, 1.3  # height / digit height, see _recognize_math
+MAX_CASE_DOUBTS = 3
 MATH_KINDS = {"expression", "numeric", "quantity", "equation", "solution_set", "vector", "matrix"}
 ENGINE = "tesseract-glyph-1"
 
@@ -174,7 +179,10 @@ def segment(img: Image.Image):
         if glyphs:
             m = glyphs[-1]
             overlap = min(m[1], c[1]) - max(m[0], c[0])
-            if overlap > 0.4 * min(m[1] - m[0], c[1] - c[0]):
+            # stacked parts of one character ('=', 'i') are centred on each other; a superscript that
+            # merely overlaps a slanted letter is not
+            offset = abs((m[0] + m[1]) - (c[0] + c[1])) / 2
+            if overlap > 0.4 * min(m[1] - m[0], c[1] - c[0]) and offset < 0.3 * max(m[1] - m[0], c[1] - c[0]):
                 m[5].append(tuple(c[:4]))
                 m[0], m[1] = min(m[0], c[0]), max(m[1], c[1])
                 m[2], m[3] = min(m[2], c[2]), max(m[3], c[3])
@@ -270,12 +278,24 @@ def _agree(variant: int, t: str, text: str) -> bool:
     return True
 
 
+SEVEN_FLAG_INK = 0.18
+
+
+def _seven_has_flag(lab, g) -> bool:
+    """A '7' has nothing below the left end of its top bar. Ink there is a '1'-style flag:
+    the glyph may be a 1, so the reading must not be accepted automatically."""
+    m = np.isin(lab[g["y0"]:g["y1"], g["x0"]:g["x1"]], g["ids"])
+    hh, ww = m.shape
+    region = m[int(0.15 * hh):int(0.4 * hh), :max(1, int(0.35 * ww))]
+    return region.size > 0 and float(region.mean()) > SEVEN_FLAG_INK
+
+
 def _recognize_math(img: Image.Image):
     a, lab, glyphs, h, base = segment(img)
     if not glyphs:
-        return "", 0.0, "文字を検出できない"
+        return "", 0.0, "文字を検出できない", []
     if len(glyphs) > MAX_GLYPHS:
-        return "", 0.0, "文字数が多すぎる"
+        return "", 0.0, "文字数が多すぎる", []
     base_imgs = [_glyph_image(a, lab, g, h, base) for g in glyphs]
     batch = []
     for im in base_imgs:
@@ -296,34 +316,53 @@ def _recognize_math(img: Image.Image):
     refs = [g["y1"] - g["y0"] for g, (t, _, _) in zip(glyphs, results)
             if len(t) == 1 and not g["sup"] and (t.isdigit() or (t.isupper() and t not in CASE_BY_SIZE))]
     ref = float(np.median(refs)) if refs else None
-    chars, confs, notes = [], [], []
+    chars, confs, notes, doubtful = [], [], [], []
     for i, (g, (text, conf, margin)) in enumerate(zip(glyphs, results), start=1):
         mark = _punctuation(g, h, base)
         if mark:
             text, conf, margin = mark, 95.0, 100.0
         if not text:
-            return "", 0.0, f"{i} 文字目を認識できない"
+            return "", 0.0, f"{i} 文字目を認識できない", []
         if margin < MIN_MARGIN:
             conf = min(conf, CONF_OK - 1)
             notes.append(f"{i} 文字目が曖昧 ({text})")
+        elif text == "7" and _seven_has_flag(lab, g):
+            conf = min(conf, CONF_OK - 1)
+            notes.append(f"{i} 文字目が 1 と 7 のどちらか判別できない")
         if len(text) == 1 and text in CASE_BY_SIZE:
-            if ref is None:
-                conf = min(conf, CONF_OK - 1)
-                notes.append(f"{i} 文字目の大文字/小文字を判定できない")
+            # x/X, c/C ... differ only in size. Measured height ratios to digits: print lowercase
+            # 0.62-0.88, uppercase 0.94-1.13; handwriting-like 0.5-1.2 vs 0.6-1.4. Only clear cases are
+            # decided; otherwise the other case is kept as an explicit alternative reading.
+            r = None if ref is None else (g["y1"] - g["y0"]) * (1 if not g["sup"] else 0.6) / ref
+            if r is not None and r < CASE_LOWER_SURE:
+                text = text.lower()
+            elif r is not None and r > CASE_UPPER_SURE:
+                text = text.upper()
             else:
-                gh = (g["y1"] - g["y0"]) * (1 if not g["sup"] else 0.6)
-                if gh < 0.75 * ref:
-                    text = text.lower()
-                elif gh > 0.9 * ref:
-                    text = text.upper()
-                else:
-                    conf = min(conf, CONF_OK - 1)
-                    notes.append(f"{i} 文字目の大文字/小文字を判定できない")
+                text = text.upper() if r is not None and r > 0.9 else text.lower()
+                doubtful.append(len(chars))
+                notes.append(f"{i} 文字目の大文字/小文字は大きさだけでは確定できない")
         if not all(c in MATH_CHARS for c in text):
             notes.append("数式に使えない文字を含む")
             conf = min(conf, CONF_OK - 1)
         chars.append((g, text))
         confs.append(conf)
+    alternatives = []
+    if len(doubtful) > MAX_CASE_DOUBTS:
+        confs.append(CONF_OK - 1)
+        notes.append("大文字/小文字を確定できない文字が多すぎる")
+    elif doubtful:
+        for flips in itertools.product([False, True], repeat=len(doubtful)):
+            if any(flips):
+                alt = list(chars)
+                for k, flip in zip(doubtful, flips):
+                    if flip:
+                        alt[k] = (alt[k][0], alt[k][1].swapcase())
+                alternatives.append(" ".join(_layout_text(alt, h).split()))
+    return _layout_text(chars, h), min(confs), "; ".join(notes), alternatives
+
+
+def _layout_text(chars, h):
     out = []
     prev = None
     for g, text in chars:
@@ -337,18 +376,20 @@ def _recognize_math(img: Image.Image):
         else:
             out.append(text)
         prev = g
-    final = "".join(f"^({p[1:]})" if p.startswith("^") and len(p) > 2 else p for p in out)
-    return final, min(confs), "; ".join(notes)
+    return "".join(f"^({p[1:]})" if p.startswith("^") and len(p) > 2 else p for p in out)
 
 
 def recognize(crop: Image.Image, kind: str | None) -> dict:
     """Return {status, text, confidence, ink, engine[, note]}."""
     a = np.asarray(crop.convert("L"), dtype=np.float32)
     dark = int(ndimage.binary_opening(a < 140, structure=np.ones((2, 2))).sum())
-    light = int(ndimage.binary_opening(a < 225, structure=np.ones((2, 2))).sum())
+    # faint marks: anything clearly darker than this crop's own paper after light smoothing
+    smooth = ndimage.gaussian_filter(a, 1.0)
+    marks = ndimage.binary_opening(smooth < np.median(smooth) - FAINT_DELTA, structure=np.ones((2, 2)))
+    light = int(marks.sum())
     res = {"ink": dark, "engine": ENGINE, "text": "", "confidence": None}
     if dark < BLANK_PIXELS:
-        if light - dark >= FAINT_PIXELS:
+        if light >= FAINT_PIXELS:
             return {**res, "status": R_UNCERTAIN, "note": "薄い筆跡"}
         return {**res, "status": R_BLANK}
     if kind == "manual":
@@ -356,10 +397,17 @@ def recognize(crop: Image.Image, kind: str | None) -> dict:
         return {**res, "status": R_OK, "text": "[記述解答: 画像を参照]"}
     if not available():
         return {**res, "status": R_UNREADABLE, "engine": "none", "note": "OCR エンジンがありません"}
+    # marks too light for the recognizer (e.g. a faint superscript) would silently vanish from the
+    # reading: if any visible mark is not part of the dark writing, a person has to look
+    lab, n = ndimage.label(a < 170, structure=np.ones((3, 3)))
+    sizes = ndimage.sum(np.ones_like(a), lab, range(1, n + 1)) if n else np.zeros(0)
+    writing = ndimage.binary_dilation(np.isin(lab, 1 + np.flatnonzero(sizes >= 6)), iterations=4)
+    if int((marks & ~writing).sum()) >= FAINT_PIXELS:
+        return {**res, "status": R_UNCERTAIN, "note": "読み取れない薄い筆跡が含まれている"}
     img = _prepare(crop)
-    note = ""
+    note, alternatives = "", []
     if kind in MATH_KINDS:
-        text, conf, note = _recognize_math(img)
+        text, conf, note, alternatives = _recognize_math(img)
     else:
         words = _tesseract_pages([img], "jpn+eng" if kind in ("choice", "text") else "eng",
                                  7 if crop.height < 200 else 6)
@@ -369,6 +417,8 @@ def recognize(crop: Image.Image, kind: str | None) -> dict:
     res.update(text=text, confidence=round(conf, 1))
     if note:
         res["note"] = note
+    if alternatives:
+        res["alternatives"] = alternatives
     if not text:
         return {**res, "status": R_UNREADABLE}
     if conf < CONF_UNREADABLE:

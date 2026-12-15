@@ -3,7 +3,7 @@
   serve     [--data DIR] [--port 8800]    start the local web UI
   adduser   USER [--admin]                create a user (asks for password)
   demo      [--data DIR]                  create a demo exam from synthetic data
-  evaluate  [--students N]                measure recognition / grading on synthetic sheets
+  evaluate  [--students N] [--style print|hand]              measure recognition / grading on synthetic sheets
 
 Local LLM (optional, for rule proposals only):
   SNAPSCORE_LLM_MODEL_PATH=/path/model.gguf   in-process llama.cpp
@@ -36,6 +36,8 @@ def main(argv=None):
     ev = sub.add_parser("evaluate")
     ev.add_argument("--students", type=int, default=20)
     ev.add_argument("--seed", type=int, default=7)
+    ev.add_argument("--style", choices=["print", "hand"], default="print",
+                    help="hand: simulated handwriting-like distortion of the answers")
     args = p.parse_args(argv)
 
     from .llm import LLMError, runtime_from_env
@@ -59,7 +61,7 @@ def main(argv=None):
         run_demo(args.data, args.user, runtime if args.llm else None)
     elif args.cmd == "evaluate":
         from .evaluate import run
-        run(args.students, args.seed)
+        run(args.students, args.seed, args.style)
 
 
 if __name__ == "__main__":

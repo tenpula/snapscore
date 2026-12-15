@@ -7,6 +7,7 @@ measured on (anonymised) real data before any claim is made.
 """
 from __future__ import annotations
 
+import json
 import random
 import tempfile
 import time
@@ -34,7 +35,7 @@ def norm(t):
     return "".join((t or "").split())
 
 
-def run(n_students=20, seed=7):
+def run(n_students=20, seed=7, style="print"):
     rng = random.Random(seed)
     students = {}
     for i in range(n_students):
@@ -49,10 +50,10 @@ def run(n_students=20, seed=7):
         app.create_user("eval", "evaluation-only", "admin")
         user = app.user("eval")
         t0 = time.time()
-        E = build_exam(app, user, students=students, title="evaluation")
+        E = build_exam(app, user, students=students, title="evaluation", style=style)
         elapsed = time.time() - t0
         rules = {it["id"]: it["rule"]["rule"] for it in E.items() if it["rule"]}
-        rec = {"n": 0, "accepted": 0, "accepted_wrong": 0, "blank_ok": 0, "blank_n": 0, "special_accepted": 0,
+        rec = {"n": 0, "accepted": 0, "accepted_wrong": 0, "accepted_alt": 0, "blank_ok": 0, "blank_n": 0, "special_accepted": 0,
                "special_n": 0}
         gr = {"n": 0, "auto": 0, "auto_wrong": 0, "routed_to_human": 0}
         wrong_examples = []
@@ -70,32 +71,58 @@ def run(n_students=20, seed=7):
                 rec["n"] += 1
                 if a["recog_status"] == "recognized":
                     rec["accepted"] += 1
+                    alts = [norm(t) for t in json.loads(a["ocr_text"] or "{}").get("alternatives") or []]
                     if norm(a["text"]) != norm(truth):
-                        rec["accepted_wrong"] += 1
-                        wrong_examples.append((truth, a["text"]))
+                        if norm(truth) in alts:  # e.g. x read as X, with x kept as an explicit alternative
+                            rec["accepted_alt"] += 1
+                        else:
+                            rec["accepted_wrong"] += 1
+                            wrong_examples.append((truth, a["text"]))
             g = E.current_grade(a["id"])
             gr["n"] += 1
             if g and g["source"] == "auto" and g["status"] in DETERMINED:
                 gr["auto"] += 1
-                oracle = grade(rules[a["item_id"]], "" if truth.startswith("@") else truth,
-                               "blank" if truth == "" else "recognized")
-                if truth.startswith("@") or oracle["score"] != g["score"]:
+                # what the student may really have written: the ambiguous glyph is a 1 or a 7; a
+                # scribble or faint mark has no defined content, so any automatic score is an error
+                possible = {"@ambiguous17": ["1", "7"]}.get(truth, None if truth.startswith("@") else [truth])
+                oracle_scores = {grade(rules[a["item_id"]], t, "blank" if t == "" else "recognized")["score"]
+                                 for t in (possible or [])}
+                if not possible or oracle_scores != {g["score"]}:
                     gr["auto_wrong"] += 1
-                    wrong_examples.append(("grade", truth, a["text"], g["score"], oracle["score"]))
+                    wrong_examples.append(("grade", truth, a["text"], g["score"], sorted(oracle_scores, key=str)))
             else:
                 gr["routed_to_human"] += 1
+        # human decisions still needed: each routed answer once, except that answers of one item whose
+        # recognized text is identical are decided together by one bulk operation (B06)
+        groups = set()
+        decisions = 0
+        for a in E.db.execute("SELECT * FROM answers").fetchall():
+            g = E.current_grade(a["id"])
+            if g and g["source"] == "auto" and g["status"] in DETERMINED:
+                continue
+            if a["recog_status"] == "recognized" and not a["text"].startswith("[記述解答"):
+                key = (a["item_id"], norm(a["text"]))
+                if key in groups:
+                    continue
+                groups.add(key)
+            decisions += 1
+        gr["human_decisions"] = decisions
         sheets = n_students
-        print(f"条件: 人工データ {n_students} 名 x 10 設問 (印字フォント4種+回転/ノイズ), seed={seed}, OCR=Tesseract")
+        cond = "印字フォント4種+回転/ノイズ" if style == "print" else "手書き風に変形 (文字ごとの大きさ/傾き/位置, 斜体, 弾性変形, 線幅) +回転/ノイズ"
+        print(f"条件: 人工データ {n_students} 名 x 10 設問 ({cond}), seed={seed}, OCR=Tesseract")
         print("--- 認識 (問6 の記述を除く) ---")
         print(f"通常の解答: {rec['n']} 件, 自動確定 {rec['accepted']} 件 ({rec['accepted'] / max(1, rec['n']):.1%}), "
-              f"うち誤認識 {rec['accepted_wrong']} 件 ({rec['accepted_wrong'] / max(1, rec['accepted']):.2%})")
+              f"うち誤認識 {rec['accepted_wrong']} 件 ({rec['accepted_wrong'] / max(1, rec['accepted']):.2%}), "
+              f"大文字/小文字が候補側だった件数 {rec['accepted_alt']} 件 (採点時に両方を検査)")
         print(f"空欄: {rec['blank_n']} 件中 未解答と判定 {rec['blank_ok']} 件")
         print(f"判読不能/薄い/曖昧 (1と7): {rec['special_n']} 件中 誤って認識済みとした件数 {rec['special_accepted']} 件")
         print("--- 採点 ---")
         print(f"全解答 {gr['n']} 件, 自動確定 {gr['auto']} 件 (自動採点率 {gr['auto'] / max(1, gr['n']):.1%}), "
               f"自動採点の誤り {gr['auto_wrong']} 件 ({gr['auto_wrong'] / max(1, gr['auto']):.2%}), "
               f"人手へ回付 {gr['routed_to_human']} 件")
+        print(f"人間の判断が必要な回数: {decisions} 回 (全件手採点なら {gr['n']} 回, "
+              f"削減 {1 - decisions / max(1, gr['n']):.1%}; 同一解答の一括採点を含む)")
         print(f"処理時間: {elapsed:.1f} 秒 (解答用紙 1 部あたり {elapsed / sheets:.2f} 秒, 2 ページ/部)")
         if wrong_examples:
             print("誤りの例:", wrong_examples[:10])
-        return {"recognition": rec, "grading": gr, "seconds_per_sheet": elapsed / sheets}
+        return {"recognition": rec, "grading": gr, "seconds_per_sheet": elapsed / sheets, "style": style}

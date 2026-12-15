@@ -8,7 +8,8 @@ from . import synth
 from .service import App
 
 
-def build_exam(app: App, user: dict, runtime=None, students=None, title="確認テスト (デモ・人工データ)"):
+def build_exam(app: App, user: dict, runtime=None, students=None, title="確認テスト (デモ・人工データ)",
+               style="print"):
     eid = app.create_exam(title, user)
     E = app.exam(eid, user)
     E.register_documents(synth.QUESTION_PAPER, synth.ANSWER_KEY)
@@ -26,7 +27,7 @@ def build_exam(app: App, user: dict, runtime=None, students=None, title="確認�
             E.approve_rule(rid, regrade=False)
     pdf = E.answer_sheet_pdf()
     for sid, answers in (students or synth.DEMO_STUDENTS).items():
-        E.ingest_sheet(synth.make_student_pdf(pdf, E.layout(), sid, answers, seed=int(sid)), f"scan_{sid}.pdf")
+        E.ingest_sheet(synth.make_student_pdf(pdf, E.layout(), sid, answers, seed=int(sid), style=style), f"scan_{sid}.pdf")
     return E
 
 
